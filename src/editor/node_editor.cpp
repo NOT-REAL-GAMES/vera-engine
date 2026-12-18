@@ -202,8 +202,8 @@ EditorResult BiomeNodeEditor::draw(const EditorTelemetry &t) {
     EditorResult res{};
 
     // Refresh minimap when camera moves significantly
-    if (minimapDirty_ || std::hypot(t.camX - minimapCenterX_, t.camZ - minimapCenterZ_) > 35.0f)
-        refreshMinimap(t.camX, t.camZ);
+    if (minimapDirty_ || std::hypot(t.camX - double(minimapCenterX_), t.camZ - double(minimapCenterZ_)) > 35.0)
+        refreshMinimap(float(t.camX), float(t.camZ));
 
     // Compact top HUD bar always visible
     ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
@@ -686,8 +686,8 @@ void BiomeNodeEditor::drawMinimap(const EditorTelemetry &t) {
     dl->AddRect(p0, p1, IM_COL32(110, 118, 134, 255));
 
     // Camera position & heading marker
-    float u = (t.camX - (minimapCenterX_ - minimapSpan_ * 0.5f)) / minimapSpan_;
-    float v = (t.camZ - (minimapCenterZ_ - minimapSpan_ * 0.5f)) / minimapSpan_;
+    float u = float((t.camX - (double(minimapCenterX_) - double(minimapSpan_) * 0.5)) / double(minimapSpan_));
+    float v = float((t.camZ - (double(minimapCenterZ_) - double(minimapSpan_) * 0.5)) / double(minimapSpan_));
     if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
         ImVec2 c(p0.x + u * mapPx, p0.y + v * mapPx);
         ImVec2 tip(c.x + std::sin(t.camYaw) * 9.0f, c.y - std::cos(t.camYaw) * 9.0f);

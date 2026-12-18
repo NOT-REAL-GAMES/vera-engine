@@ -14,7 +14,7 @@ namespace engine::editor {
 struct EditorTelemetry {
     double fps = 0.0;
     double gpuMs = 0.0;
-    float camX = 0.0f, camY = 0.0f, camZ = 0.0f;
+    double camX = 0.0, camY = 0.0, camZ = 0.0;
     float camYaw = 0.0f;
     bool flyMode = false;
     bool rtEnabled = false;

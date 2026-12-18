@@ -38,6 +38,10 @@ bool parseVec3(const char *s, float out[3]) {
     return std::sscanf(s, "%f,%f,%f", &out[0], &out[1], &out[2]) == 3;
 }
 
+bool parseVec3d(const char *s, double out[3]) {
+    return std::sscanf(s, "%lf,%lf,%lf", &out[0], &out[1], &out[2]) == 3;
+}
+
 struct CliOptions {
     uint32_t width = 1600;
     uint32_t height = 900;
@@ -59,8 +63,8 @@ struct CliOptions {
     std::string headlessTarget;
     std::string headlessOut;
     bool hasCustomEye = false;
-    float eye[3]{0.0f, 52.0f, 120.0f};
-    float target[3]{0.0f, 18.0f, -120.0f};
+    double eye[3]{0.0, 52.0, 120.0};
+    double target[3]{0.0, 18.0, -120.0};
     bool hasPaletteTint = false;
     float paletteTint[3]{1.0f, 1.0f, 1.0f};
 };
@@ -90,8 +94,8 @@ CliOptions parseCli(int argc, char **argv) {
             o.exportOut = argv[++i];
         }
         else if (a == "--graph") { need(1); o.graphFile = argv[++i]; }
-        else if (a == "--eye") { need(1); o.hasCustomEye = parseVec3(argv[++i], o.eye); }
-        else if (a == "--target") { need(1); parseVec3(argv[++i], o.target); }
+        else if (a == "--eye") { need(1); o.hasCustomEye = parseVec3d(argv[++i], o.eye); }
+        else if (a == "--target") { need(1); parseVec3d(argv[++i], o.target); }
         else if (a == "--palette-tint") { need(1); o.hasPaletteTint = parseVec3(argv[++i], o.paletteTint); }
         else if (a == "--headless-render") {
             need(2);
@@ -254,18 +258,27 @@ int runHeadless(const CliOptions &o, const LoadedProject &lp) {
     f.capture = 1;
     f.camera_cut = 1;
     f.manual_camera = 1;
+    f.has_camera64 = 1;
     if (o.hasCustomEye) {
-        std::memcpy(f.eye, o.eye, sizeof(f.eye));
-        std::memcpy(f.target, o.target, sizeof(f.target));
+        for (int i = 0; i < 3; ++i) {
+            f.eye64[i] = o.eye[i];
+            f.target64[i] = o.target[i];
+            f.eye[i] = float(o.eye[i]);
+            f.target[i] = float(o.target[i]);
+        }
     } else {
         // Position camera cleanly above terrain at (0, 120) looking toward (0, -240)
-        float gh = std::max(compiled->evalHeightOnly(0.0f, 120.0f), compiled->defaultWaterLevel);
-        f.eye[0] = 0.0f;
-        f.eye[1] = gh + 32.0f;
-        f.eye[2] = 120.0f;
-        f.target[0] = 0.0f;
-        f.target[1] = gh + 6.0f;
-        f.target[2] = -260.0f;
+        double gh = double(std::max(compiled->evalHeightOnly(0.0f, 120.0f), compiled->defaultWaterLevel));
+        f.eye64[0] = 0.0;
+        f.eye64[1] = gh + 32.0;
+        f.eye64[2] = 120.0;
+        f.target64[0] = 0.0;
+        f.target64[1] = gh + 6.0;
+        f.target64[2] = -260.0;
+        for (int i = 0; i < 3; ++i) {
+            f.eye[i] = float(f.eye64[i]);
+            f.target[i] = float(f.target64[i]);
+        }
     }
 
     VeraTicket ticket = renderer.render(f);
@@ -456,12 +469,13 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
         pushPalette(editor.graph());
     }
 
-    // Camera state
-    float startGround = std::max(activeCompiled->evalHeightOnly(0.0f, 110.0f), activeCompiled->defaultWaterLevel);
-    glm::vec3 camPos{0.0f, startGround + 28.0f, 110.0f};
-    float camYaw = 0.0f;   // 0 = looking along -Z
-    float camPitch = -0.18f;
+    // Camera state (64-bit world position for floating-origin rendering)
+    double startGround = double(std::max(activeCompiled->evalHeightOnly(0.0f, 110.0f), activeCompiled->defaultWaterLevel));
+    glm::dvec3 camPos{0.0, startGround + 28.0, 110.0};
+    double camYaw = 0.0;   // 0 = looking along -Z
+    double camPitch = -0.18;
     bool flyMode = false;
+    bool skipNextMouseMotion = false;
     bool pendingRebuild = false;
     auto lastEditTime = Clock::now();
     auto lastFrameTime = Clock::now();
@@ -495,6 +509,7 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
                 } else if (e.key.key == SDLK_TAB) {
                     flyMode = !flyMode;
                     SDL_SetWindowRelativeMouseMode(window, flyMode);
+                    if (flyMode) skipNextMouseMotion = true;
                 } else if (e.key.key == SDLK_G && !overlay.wantCaptureKeyboard()) {
                     editor.open = !editor.open;
                 } else if (e.key.key == SDLK_P && !overlay.wantCaptureKeyboard()) {
@@ -506,25 +521,31 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
                 if (!overlay.wantCaptureMouse()) {
                     flyMode = !flyMode;
                     SDL_SetWindowRelativeMouseMode(window, flyMode);
+                    if (flyMode) skipNextMouseMotion = true;
                 }
             } else if (e.type == SDL_EVENT_MOUSE_MOTION && flyMode) {
-                camYaw += e.motion.xrel * 0.0028f;
-                camPitch = std::clamp(camPitch - e.motion.yrel * 0.0028f, -1.48f, 1.48f);
+                if (skipNextMouseMotion) {
+                    skipNextMouseMotion = false;
+                } else {
+                    camYaw += double(e.motion.xrel) * 0.0028;
+                    camPitch = std::clamp(camPitch - double(e.motion.yrel) * 0.0028, -1.48, 1.48);
+                }
             }
         }
 
         // Smooth WASD/QE/Shift fly camera
         if (flyMode || !overlay.wantCaptureKeyboard()) {
             const bool *keys = SDL_GetKeyboardState(nullptr);
-            glm::vec3 fwd{std::sin(camYaw) * std::cos(camPitch), std::sin(camPitch), -std::cos(camYaw) * std::cos(camPitch)};
-            glm::vec3 right = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)));
-            float speed = (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) ? 120.0f : 32.0f;
-            if (keys[SDL_SCANCODE_W]) camPos += fwd * (speed * dt);
-            if (keys[SDL_SCANCODE_S]) camPos -= fwd * (speed * dt);
-            if (keys[SDL_SCANCODE_D]) camPos += right * (speed * dt);
-            if (keys[SDL_SCANCODE_A]) camPos -= right * (speed * dt);
-            if (keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_SPACE]) camPos.y += speed * dt;
-            if (keys[SDL_SCANCODE_Q] || keys[SDL_SCANCODE_LCTRL]) camPos.y -= speed * dt;
+            glm::dvec3 fwd{std::sin(camYaw) * std::cos(camPitch), std::sin(camPitch), -std::cos(camYaw) * std::cos(camPitch)};
+            glm::dvec3 right = glm::normalize(glm::cross(fwd, glm::dvec3(0.0, 1.0, 0.0)));
+            double speed = (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) ? 120.0 : 32.0;
+            double step = speed * double(dt);
+            if (keys[SDL_SCANCODE_W]) camPos += fwd * step;
+            if (keys[SDL_SCANCODE_S]) camPos -= fwd * step;
+            if (keys[SDL_SCANCODE_D]) camPos += right * step;
+            if (keys[SDL_SCANCODE_A]) camPos -= right * step;
+            if (keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_SPACE]) camPos.y += step;
+            if (keys[SDL_SCANCODE_Q] || keys[SDL_SCANCODE_LCTRL]) camPos.y -= step;
         }
 
         // Build ImGui frame
@@ -535,7 +556,7 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
         tel.camX = camPos.x;
         tel.camY = camPos.y;
         tel.camZ = camPos.z;
-        tel.camYaw = camYaw;
+        tel.camYaw = float(camYaw);
         tel.flyMode = flyMode;
         tel.rtEnabled = (o.rt != 0);
         tel.width = extent.width;
@@ -547,7 +568,7 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
             renderer.setRTQuality(editor.rtQuality);
 
         if (edRes.graphChanged) {
-            editor.recompile(camPos.x, camPos.z);
+            editor.recompile(float(camPos.x), float(camPos.z));
             pendingRebuild = true;
             lastEditTime = now;
             if (edRes.immediateRebuild) {
@@ -582,16 +603,19 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
             continue;
         checkVk(acq, "acquire swapchain image");
 
-        glm::vec3 fwd{std::sin(camYaw) * std::cos(camPitch), std::sin(camPitch), -std::cos(camYaw) * std::cos(camPitch)};
-        glm::vec3 tgt = camPos + fwd * 50.0f;
+        glm::dvec3 fwd{std::sin(camYaw) * std::cos(camPitch), std::sin(camPitch), -std::cos(camYaw) * std::cos(camPitch)};
+        glm::dvec3 tgt = camPos + fwd * 50.0;
 
         VeraFrame f = vera_default_frame();
         f.work = VERA_WORLD;
         f.effects = o.rt ? 15u : 0u;
         f.seconds = std::chrono::duration<float>(now - startTime).count();
         f.manual_camera = 1;
-        f.eye[0] = camPos.x; f.eye[1] = camPos.y; f.eye[2] = camPos.z;
-        f.target[0] = tgt.x; f.target[1] = tgt.y; f.target[2] = tgt.z;
+        f.has_camera64 = 1;
+        f.eye64[0] = camPos.x; f.eye64[1] = camPos.y; f.eye64[2] = camPos.z;
+        f.target64[0] = tgt.x; f.target64[1] = tgt.y; f.target64[2] = tgt.z;
+        f.eye[0] = float(camPos.x); f.eye[1] = float(camPos.y); f.eye[2] = float(camPos.z);
+        f.target[0] = float(tgt.x); f.target[1] = float(tgt.y); f.target[2] = float(tgt.z);
         f.destination = scImages[imgIdx];
         f.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         f.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
