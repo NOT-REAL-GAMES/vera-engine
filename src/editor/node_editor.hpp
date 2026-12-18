@@ -1,6 +1,8 @@
 #pragma once
 #include "graph/biome_compiler.hpp"
 #include "graph/biome_graph.hpp"
+#include "graph/project_config.hpp"
+#include <filesystem>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -37,6 +39,14 @@ class BiomeNodeEditor {
     BiomeNodeEditor();
 
     void setGraph(engine::graph::BiomeGraph g);
+
+    // Attach a loaded game project (--project <dir>): shows the project name in the
+    // toolbar, adds the Project Biomes selector, and defaults Save/Load paths into
+    // <project>/<biomes_dir>.
+    void setProject(engine::graph::ProjectConfig cfg);
+    const engine::graph::ProjectConfig *project() const noexcept { return hasProject_ ? &project_ : nullptr; }
+    // Point the Save/Load path at <project>/<biomes_dir>/<fileName> (no-op without project).
+    void setProjectBiomeFile(const std::string &fileName);
     engine::graph::BiomeGraph &graph() noexcept { return graph_; }
     const engine::graph::BiomeGraph &graph() const noexcept { return graph_; }
     std::shared_ptr<const engine::graph::CompiledBiomeGraph> compiled() const noexcept { return compiled_; }
@@ -64,7 +74,15 @@ class BiomeNodeEditor {
     float contextPosY_ = 0.0f;
 
     // File I/O state
-    char filePathBuf_[256] = "graphs/alpine_peaks.json";
+    char filePathBuf_[1024] = "graphs/alpine_peaks.json";
+
+    // Game project state (--project)
+    bool hasProject_ = false;
+    engine::graph::ProjectConfig project_;
+    std::vector<std::filesystem::path> projectBiomes_;
+    int activeProjectBiome_ = -1;
+    void refreshProjectBiomes();
+    void drawProjectToolbar(EditorResult &res);
     std::string statusMsg_;
 
     // Live 2D Heightmap + Biome minimap cache

@@ -2,6 +2,7 @@
 #include "graph/biome_json.hpp"
 #include <imgui.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -60,6 +61,81 @@ void BiomeNodeEditor::setGraph(BiomeGraph g) {
     linkingFromPin_ = 0;
     minimapDirty_ = true;
     recompile(minimapCenterX_, minimapCenterZ_);
+}
+
+void BiomeNodeEditor::refreshProjectBiomes() {
+    projectBiomes_ = hasProject_ ? listProjectBiomes(project_) : std::vector<std::filesystem::path>{};
+    activeProjectBiome_ = -1;
+    std::error_code ec;
+    const std::filesystem::path cur = std::filesystem::weakly_canonical(std::filesystem::path(filePathBuf_), ec);
+    for (size_t k = 0; k < projectBiomes_.size(); ++k) {
+        std::error_code ec2;
+        if (std::filesystem::weakly_canonical(projectBiomes_[k], ec2) == cur) {
+            activeProjectBiome_ = int(k);
+            break;
+        }
+    }
+}
+
+void BiomeNodeEditor::setProject(engine::graph::ProjectConfig cfg) {
+    project_ = std::move(cfg);
+    hasProject_ = true;
+    refreshProjectBiomes();
+}
+
+void BiomeNodeEditor::setProjectBiomeFile(const std::string &fileName) {
+    if (!hasProject_)
+        return;
+    const std::string path = project_.biomeFilePath(fileName).string();
+    std::snprintf(filePathBuf_, sizeof(filePathBuf_), "%s", path.c_str());
+    refreshProjectBiomes();
+}
+
+void BiomeNodeEditor::drawProjectToolbar(EditorResult &res) {
+    if (!hasProject_)
+        return;
+    ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.42f, 1.0f), "Project: %s", project_.name.c_str());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", project_.projectDir.string().c_str());
+    ImGui::SameLine();
+    const std::string previewStr = (activeProjectBiome_ >= 0 && activeProjectBiome_ < int(projectBiomes_.size()))
+                                       ? projectBiomes_[size_t(activeProjectBiome_)].filename().string()
+                                       : std::string("(select biome)");
+    ImGui::SetNextItemWidth(190.0f);
+    if (ImGui::BeginCombo("Project Biomes", previewStr.c_str())) {
+        if (projectBiomes_.empty())
+            ImGui::TextDisabled("No .json biomes in %s", project_.biomesPath().string().c_str());
+        for (size_t k = 0; k < projectBiomes_.size(); ++k) {
+            const bool sel = int(k) == activeProjectBiome_;
+            if (ImGui::Selectable(projectBiomes_[k].filename().string().c_str(), sel)) {
+                BiomeGraph loaded;
+                std::string err;
+                const std::string path = projectBiomes_[k].string();
+                if (loadBiomeGraphFile(path, loaded, &err)) {
+                    setGraph(std::move(loaded));
+                    std::snprintf(filePathBuf_, sizeof(filePathBuf_), "%s", path.c_str());
+                    activeProjectBiome_ = int(k);
+                    res.graphChanged = true;
+                    res.immediateRebuild = true;
+                    res.paletteChanged = true;
+                    statusMsg_ = "Loaded project biome: " + projectBiomes_[k].filename().string();
+                } else {
+                    statusMsg_ = "Load error: " + err;
+                }
+            }
+            if (sel)
+                ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Refresh")) {
+        refreshProjectBiomes();
+        statusMsg_ = "Project biomes: " + std::to_string(projectBiomes_.size()) + " found";
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted("|");
+    ImGui::SameLine();
 }
 
 void BiomeNodeEditor::recompile(float camX, float camZ) {
@@ -167,6 +243,7 @@ EditorResult BiomeNodeEditor::draw(const EditorTelemetry &t) {
 
     if (ImGui::Begin("Biome Node Graph Editor", &open)) {
         // Toolbar row
+        drawProjectToolbar(res);
         const char *presets[5] = {
             presetName(PresetId::AlpinePeaks),
             presetName(PresetId::RedrockMesas),
@@ -182,6 +259,12 @@ EditorResult BiomeNodeEditor::draw(const EditorTelemetry &t) {
             res.immediateRebuild = true;
             res.paletteChanged = true;
             statusMsg_ = std::string("Loaded preset: ") + presets[activePreset_];
+            if (hasProject_) {
+                std::string stem;
+                for (char c : std::string(presets[activePreset_]))
+                    stem.push_back(std::isalnum(static_cast<unsigned char>(c)) ? char(std::tolower(static_cast<unsigned char>(c))) : '_');
+                setProjectBiomeFile(stem + ".json");
+            }
         }
         ImGui::SameLine();
         int seedInt = int(graph_.seed & 0x7fffffffu);

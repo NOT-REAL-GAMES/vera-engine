@@ -42,6 +42,9 @@ if(NOT VERA_BUILD_DIR)
             "${VERA_SRC_DIR}/build"
             "${VERA_SRC_DIR}/build-release"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vera/build"
+            # Merun umbrella layout: <Merun>/extern/vera-engine + <Merun>/build/vera
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../build/vera"
+            "${CMAKE_BINARY_DIR}/../vera"
         )
             if(EXISTS "${_cand}")
                 get_filename_component(_real "${_cand}" REALPATH)
@@ -120,6 +123,7 @@ add_library(biome_graph STATIC
     src/graph/biome_graph.cpp
     src/graph/biome_compiler.cpp
     src/graph/biome_json.cpp
+    src/graph/project_config.cpp
 )
 target_include_directories(biome_graph PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(biome_graph PUBLIC vera::vera Threads::Threads)

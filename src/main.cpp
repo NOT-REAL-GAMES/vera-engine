@@ -3,6 +3,7 @@
 #include "graph/biome_compiler.hpp"
 #include "graph/biome_graph.hpp"
 #include "graph/biome_json.hpp"
+#include "graph/project_config.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <glm/glm.hpp>
@@ -13,7 +14,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -45,7 +48,12 @@ struct CliOptions {
     uint32_t scalePercent = 100;
     uint32_t temporal = 0;
     std::string presetName = "alpine";
+    bool presetExplicit = false;
     std::string graphFile;
+    std::string projectDir;
+    bool exportPreset = false;
+    std::string exportPresetName;
+    std::string exportOut;
     // Headless render mode
     bool headless = false;
     std::string headlessTarget;
@@ -73,7 +81,14 @@ CliOptions parseCli(int argc, char **argv) {
         else if (a == "--sparse-rt") { o.sparseRt = true; o.rt = 1; }
         else if (a == "--scale") { need(1); o.scalePercent = uint32_t(std::stoul(argv[++i])); }
         else if (a == "--temporal") { need(1); o.temporal = uint32_t(std::stoul(argv[++i])); }
-        else if (a == "--preset") { need(1); o.presetName = argv[++i]; }
+        else if (a == "--preset") { need(1); o.presetName = argv[++i]; o.presetExplicit = true; }
+        else if (a == "--project") { need(1); o.projectDir = argv[++i]; }
+        else if (a == "--export-preset") {
+            need(2);
+            o.exportPreset = true;
+            o.exportPresetName = argv[++i];
+            o.exportOut = argv[++i];
+        }
         else if (a == "--graph") { need(1); o.graphFile = argv[++i]; }
         else if (a == "--eye") { need(1); o.hasCustomEye = parseVec3(argv[++i], o.eye); }
         else if (a == "--target") { need(1); parseVec3(argv[++i], o.target); }
@@ -91,16 +106,88 @@ CliOptions parseCli(int argc, char **argv) {
                 "  --gpu N                      Vulkan GPU index (default 0)\n"
                 "  --preset NAME                alpine | redrock | archipelago | emerald | continents\n"
                 "  --graph FILE.json            Load a saved biome node graph JSON\n"
+                "  --project DIR                Load game project DIR/project.json (biomes, palettes, worlds)\n"
+                "                               Startup priority: --graph > --preset > project default_biome > alpine\n"
+                "  --export-preset PRESET OUT.json  Write a built-in preset graph to a JSON file and exit\n"
                 "  --seed N                     World seed (default 1337)\n"
                 "  --rt 0|1                     Enable ray tracing (default 0)\n"
                 "  --sparse-rt                  Enable sparse RT + temporal KRU\n"
                 "  --scale N --temporal 0..4    Resolution scale & KRU mode\n"
-                "  --headless-render PRESET_OR_JSON OUT.ppm [--eye x,y,z --target x,y,z]\n"
+                "  --headless-render TARGET OUT.ppm [--eye x,y,z --target x,y,z]\n"
+                "                               TARGET = preset name | graph .json | 'project' (--project default biome)\n"
                 "                               Render a single frame headlessly to PPM\n");
             std::exit(0);
         }
     }
     return o;
+}
+
+BiomeGraph loadInitialGraph(const std::string &spec, uint64_t seed);
+
+struct LoadedProject {
+    bool active = false;
+    ProjectConfig cfg;
+};
+
+LoadedProject loadProjectFromCli(const CliOptions &o) {
+    LoadedProject lp;
+    if (o.projectDir.empty())
+        return lp;
+    std::string err;
+    if (!loadProjectConfig(o.projectDir, lp.cfg, &err))
+        throw std::runtime_error(err);
+    lp.active = true;
+    return lp;
+}
+
+// Startup graph selection: --graph > --preset (explicit) > project default_biome > alpine.
+BiomeGraph selectStartupGraph(const CliOptions &o, const LoadedProject &lp, std::string &sourceOut) {
+    if (!o.graphFile.empty()) {
+        sourceOut = o.graphFile;
+        return loadInitialGraph(o.graphFile, o.seed);
+    }
+    if (o.presetExplicit || !lp.active) {
+        sourceOut = "preset:" + o.presetName;
+        if (!presetFromString(o.presetName))
+            throw std::runtime_error("Unknown preset '" + o.presetName + "'");
+        return loadInitialGraph(o.presetName, o.seed);
+    }
+    const std::filesystem::path def = lp.cfg.defaultBiomePath();
+    std::error_code ec;
+    if (!def.empty() && std::filesystem::is_regular_file(def, ec)) {
+        sourceOut = def.string();
+        return loadInitialGraph(def.string(), o.seed);
+    }
+    if (!def.empty())
+        std::fprintf(stderr, "vera-engine: project default_biome '%s' not found; falling back to alpine preset\n",
+                     def.string().c_str());
+    sourceOut = "preset:alpine";
+    return makePreset(PresetId::AlpinePeaks, o.seed);
+}
+
+int runExportPreset(const CliOptions &o) {
+    auto p = presetFromString(o.exportPresetName);
+    if (!p)
+        throw std::runtime_error("--export-preset: unknown preset '" + o.exportPresetName + "'");
+    BiomeGraph g = makePreset(*p, o.seed);
+    std::filesystem::path out(o.exportOut);
+    std::error_code ec;
+    if (out.has_parent_path())
+        std::filesystem::create_directories(out.parent_path(), ec);
+    std::string err;
+    if (!saveBiomeGraphFile(o.exportOut, g, &err))
+        throw std::runtime_error("--export-preset: " + err);
+    std::printf("export-preset: preset='%s' name='%s' nodes=%zu links=%zu out='%s'\n", o.exportPresetName.c_str(),
+                g.name.c_str(), g.nodes.size(), g.links.size(), o.exportOut.c_str());
+    return 0;
+}
+
+std::string fileStemForGraph(const BiomeGraph &g) {
+    std::string stem;
+    for (char c : g.name)
+        stem.push_back(std::isalnum(static_cast<unsigned char>(c)) ? char(std::tolower(static_cast<unsigned char>(c))) : '_');
+    while (!stem.empty() && stem.back() == '_') stem.pop_back();
+    return (stem.empty() ? std::string("biome") : stem) + ".json";
 }
 
 BiomeGraph loadInitialGraph(const std::string &spec, uint64_t seed) {
@@ -113,8 +200,23 @@ BiomeGraph loadInitialGraph(const std::string &spec, uint64_t seed) {
     throw std::runtime_error("Unknown preset or unreadable graph file '" + spec + "': " + err);
 }
 
-int runHeadless(const CliOptions &o) {
-    BiomeGraph g = loadInitialGraph(o.headlessTarget, o.seed);
+int runHeadless(const CliOptions &o, const LoadedProject &lp) {
+    std::string target = o.headlessTarget;
+    if (target == "project") {
+        if (!lp.active)
+            throw std::runtime_error("--headless-render project requires --project <dir>");
+        const std::filesystem::path def = lp.cfg.defaultBiomePath();
+        std::error_code ec;
+        if (def.empty() || !std::filesystem::is_regular_file(def, ec))
+            throw std::runtime_error("--headless-render project: project default_biome not found ('" + def.string() + "')");
+        target = def.string();
+    } else if (lp.active && !presetFromString(target) && !std::filesystem::exists(target)) {
+        // Allow project-relative graph paths, e.g. biomes/merun_highlands.json
+        const std::filesystem::path rel = lp.cfg.projectDir / target;
+        if (std::filesystem::exists(rel))
+            target = rel.string();
+    }
+    BiomeGraph g = loadInitialGraph(target, o.seed);
     auto compiled = compileBiomeGraph(g, 1);
     if (!compiled || !compiled->valid)
         throw std::runtime_error("Failed to compile biome graph: " + (compiled ? compiled->error : "null"));
@@ -198,11 +300,13 @@ int runHeadless(const CliOptions &o) {
     return (nanDepth == 0 && hits > count / 20) ? 0 : 1;
 }
 
-int runInteractive(const CliOptions &o) {
+int runInteractive(const CliOptions &o, const LoadedProject &lp) {
     if (!SDL_Init(SDL_INIT_VIDEO))
         throw std::runtime_error(std::string("SDL_Init failed: ") + SDL_GetError());
 
-    SDL_Window *window = SDL_CreateWindow("Vera Engine — Live Biome Node Graph Editor",
+    const std::string windowTitle = lp.active ? (lp.cfg.name + " — Vera Engine Live Biome Node Graph Editor")
+                                              : std::string("Vera Engine — Live Biome Node Graph Editor");
+    SDL_Window *window = SDL_CreateWindow(windowTitle.c_str(),
                                           int(o.width), int(o.height),
                                           SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window) {
@@ -321,10 +425,21 @@ int runInteractive(const CliOptions &o) {
 
     // Initialize Biome Node Graph Editor & push initial generator to Vera
     BiomeNodeEditor editor;
-    if (!o.graphFile.empty()) {
-        editor.setGraph(loadInitialGraph(o.graphFile, o.seed));
-    } else if (auto p = presetFromString(o.presetName)) {
-        editor.setGraph(makePreset(*p, o.seed));
+    std::string startupSource;
+    editor.setGraph(selectStartupGraph(o, lp, startupSource));
+    if (lp.active) {
+        editor.setProject(lp.cfg);
+        std::filesystem::path src(startupSource);
+        std::error_code ec;
+        if (src.extension() == ".json") {
+            std::filesystem::path rel =
+                std::filesystem::absolute(src, ec).lexically_normal().lexically_relative(lp.cfg.biomesPath());
+            editor.setProjectBiomeFile(rel.empty() ? src.filename().string() : rel.string());
+        } else {
+            editor.setProjectBiomeFile(fileStemForGraph(editor.graph()));
+        }
+        std::printf("vera-engine: project '%s' at %s (startup graph: %s)\n", lp.cfg.name.c_str(),
+                    lp.cfg.projectDir.string().c_str(), startupSource.c_str());
     }
 
     // Keep the currently active compiled snapshot alive while Vera worker threads reference it
@@ -520,9 +635,12 @@ int runInteractive(const CliOptions &o) {
 int main(int argc, char **argv) {
     try {
         CliOptions o = parseCli(argc, argv);
+        if (o.exportPreset)
+            return runExportPreset(o);
+        LoadedProject lp = loadProjectFromCli(o);
         if (o.headless)
-            return runHeadless(o);
-        return runInteractive(o);
+            return runHeadless(o, lp);
+        return runInteractive(o, lp);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "vera-engine ERROR: %s\n", e.what());
         return 1;

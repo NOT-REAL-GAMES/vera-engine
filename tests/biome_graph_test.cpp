@@ -1,7 +1,11 @@
 #include "graph/biome_compiler.hpp"
 #include "graph/biome_graph.hpp"
 #include "graph/biome_json.hpp"
+#include "graph/project_config.hpp"
+#include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -183,6 +187,93 @@ void testMilestone2Nodes() {
     std::printf("testMilestone2Nodes: PASSED (distinctContinentsMats=%d)\n", distinctMats);
 }
 
+
+void testProjectConfig() {
+    namespace fs = std::filesystem;
+    // 1. Full manifest parsing
+    ProjectConfig cfg;
+    cfg.projectDir = "/tmp/whatever";
+    std::string err;
+    const std::string full = R"({
+      "name": "Merun",
+      "version": 1,
+      "biomes_dir": "biomes",
+      "palettes_dir": "palettes",
+      "worlds_dir": "worlds",
+      "assets_dir": "assets",
+      "default_biome": "biomes/merun_overworld.json"
+    })";
+    require(parseProjectConfigJson(full, cfg, &err), ("Full project.json parse failed: " + err).c_str());
+    require(cfg.name == "Merun", "project name mismatch");
+    require(cfg.version == 1, "project version mismatch");
+    require(cfg.defaultBiome == "biomes/merun_overworld.json", "default_biome mismatch");
+    require(cfg.projectDir == fs::path("/tmp/whatever"), "projectDir should be preserved by parser");
+
+    // 2. Minimal manifest: defaults for directories
+    ProjectConfig minimal;
+    minimal.name = "FallbackName";
+    require(parseProjectConfigJson(R"({"version": 2})", minimal, &err), "Minimal project.json parse failed");
+    require(minimal.biomesDir == "biomes" && minimal.palettesDir == "palettes" && minimal.worldsDir == "worlds" &&
+                minimal.assetsDir == "assets",
+            "Missing directory fields should keep defaults");
+    require(minimal.name == "FallbackName", "Missing name should keep caller default");
+    require(minimal.version == 2 && minimal.defaultBiome.empty(), "Minimal manifest version/default_biome mismatch");
+
+    // 3. Custom directory names
+    ProjectConfig custom;
+    require(parseProjectConfigJson(R"({"name":"Custom","biomes_dir":"content/biomes"})", custom, &err),
+            "Custom dirs parse failed");
+    require(custom.biomesDir == "content/biomes", "Custom biomes_dir not applied");
+
+    // 4. Invalid manifests rejected
+    ProjectConfig bad;
+    require(!parseProjectConfigJson("{ \"name\": ", bad, &err), "Truncated JSON should fail");
+    require(!parseProjectConfigJson("[1, 2]", bad, &err), "Non-object root should fail");
+    require(!parseProjectConfigJson(R"({"name": 5})", bad, &err), "Non-string name should fail");
+    require(!parseProjectConfigJson(R"({"name": "X"} trailing)", bad, &err), "Trailing garbage should fail");
+
+    // 5. Filesystem load + listProjectBiomes on a temporary project
+    const fs::path root = fs::temp_directory_path() / ("vera_engine_project_test_" + std::to_string(
+                              std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root / "biomes");
+    {
+        std::ofstream ofs(root / "project.json");
+        ofs << full;
+    }
+    for (const char *f : {"zeta.json", "merun_overworld.json", "alpha.json", "notes.txt"}) {
+        std::ofstream ofs(root / "biomes" / f);
+        ofs << "{}";
+    }
+    fs::create_directories(root / "biomes" / "nested.json"); // directory named *.json must be ignored
+
+    ProjectConfig loaded;
+    require(loadProjectConfig(root, loaded, &err), ("loadProjectConfig failed: " + err).c_str());
+    require(loaded.name == "Merun", "Loaded project name mismatch");
+    require(loaded.projectDir.is_absolute(), "Loaded projectDir should be absolute");
+    require(loaded.defaultBiomePath() == (loaded.projectDir / "biomes/merun_overworld.json").lexically_normal(),
+            "defaultBiomePath mismatch");
+    require(loaded.biomeFilePath("x.json") == (loaded.projectDir / "biomes/x.json").lexically_normal(),
+            "biomeFilePath mismatch");
+
+    auto biomes = listProjectBiomes(loaded);
+    require(biomes.size() == 3, "listProjectBiomes should return exactly the 3 .json files");
+    require(biomes[0].filename() == "alpha.json" && biomes[1].filename() == "merun_overworld.json" &&
+                biomes[2].filename() == "zeta.json",
+            "listProjectBiomes should be sorted by filename");
+
+    // 6. Missing manifest / missing directory errors
+    ProjectConfig missing;
+    require(!loadProjectConfig(root / "biomes", missing, &err) && !err.empty(), "Missing project.json should fail");
+    require(!loadProjectConfig(root / "does_not_exist", missing, &err) && !err.empty(), "Missing dir should fail");
+
+    // 7. Project without a biomes directory lists nothing (no throw)
+    fs::remove_all(root / "biomes");
+    require(listProjectBiomes(loaded).empty(), "Missing biomes dir should list nothing");
+    fs::remove_all(root);
+
+    std::printf("testProjectConfig: PASSED (biomes listed=%zu)\n", biomes.size());
+}
+
 } // namespace
 
 int main() {
@@ -191,6 +282,7 @@ int main() {
         testTopoSortAndEval();
         testPresetsAndJsonRoundTrip();
         testMilestone2Nodes();
+        testProjectConfig();
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "biome-graph-test FAILED: %s\n", e.what());

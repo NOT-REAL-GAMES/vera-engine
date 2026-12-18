@@ -37,3 +37,30 @@ cmake --build /run/media/tremor/meow/vera-engine/build -j\$(nproc)
 \`\`\`bash
 ctest --test-dir /run/media/tremor/meow/vera-engine/build --output-on-failure
 \`\`\`
+
+## Game projects (```--project```)
+
+```vera-engine --project <dir>``` loads ```<dir>/project.json``` from a game repo (e.g. the Merun umbrella repo):
+
+```json
+{
+  "name": "Merun",
+  "version": 1,
+  "biomes_dir": "biomes",
+  "palettes_dir": "palettes",
+  "worlds_dir": "worlds",
+  "assets_dir": "assets",
+  "default_biome": "biomes/merun_overworld.json"
+}
+```
+
+- Startup graph priority: ```--graph <file>``` > ```--preset <name>``` (explicit) > ```default_biome``` > ```alpine```.
+- The editor toolbar shows the project name and a **Project Biomes** selector (with **Refresh**) listing every ```.json``` in ```<dir>/<biomes_dir>```; picking one loads it and triggers a live Vera rebuild. Save/Load default into ```<dir>/<biomes_dir>/```.
+- ```--headless-render <target> <out.ppm>``` accepts ```project``` (the project default biome), a ```.json``` path (also project-relative), or a preset name.
+- ```--export-preset <preset> <out.json>``` writes a built-in preset (```alpine```, ```redrock```, ```archipelago```, ```highlands```, ```continents```) as a biome graph JSON.
+
+```bash
+vera-engine --project /path/to/Merun --rt 1 --sparse-rt
+vera-engine --export-preset continents /path/to/Merun/biomes/merun_overworld.json
+vera-engine --project /path/to/Merun --headless-render project /tmp/merun.ppm --width 640 --height 360
+```
