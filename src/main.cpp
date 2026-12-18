@@ -53,6 +53,8 @@ struct CliOptions {
     bool hasCustomEye = false;
     float eye[3]{0.0f, 52.0f, 120.0f};
     float target[3]{0.0f, 18.0f, -120.0f};
+    bool hasPaletteTint = false;
+    float paletteTint[3]{1.0f, 1.0f, 1.0f};
 };
 
 CliOptions parseCli(int argc, char **argv) {
@@ -75,6 +77,7 @@ CliOptions parseCli(int argc, char **argv) {
         else if (a == "--graph") { need(1); o.graphFile = argv[++i]; }
         else if (a == "--eye") { need(1); o.hasCustomEye = parseVec3(argv[++i], o.eye); }
         else if (a == "--target") { need(1); parseVec3(argv[++i], o.target); }
+        else if (a == "--palette-tint") { need(1); o.hasPaletteTint = parseVec3(argv[++i], o.paletteTint); }
         else if (a == "--headless-render") {
             need(2);
             o.headless = true;
@@ -86,7 +89,7 @@ CliOptions parseCli(int argc, char **argv) {
                 "Usage: vera-engine [options]\n"
                 "  --width N --height N         Window or render resolution (default 1600x900)\n"
                 "  --gpu N                      Vulkan GPU index (default 0)\n"
-                "  --preset NAME                alpine | redrock | archipelago | emerald\n"
+                "  --preset NAME                alpine | redrock | archipelago | emerald | continents\n"
                 "  --graph FILE.json            Load a saved biome node graph JSON\n"
                 "  --seed N                     World seed (default 1337)\n"
                 "  --rt 0|1                     Enable ray tracing (default 0)\n"
@@ -131,6 +134,17 @@ int runHeadless(const CliOptions &o) {
     vera::Renderer renderer(cfg);
     VeraVoxelGenerator gen = compiled->asVeraGenerator();
     renderer.setVoxelGenerator(&gen);
+    if (o.hasPaletteTint) {
+        auto pal = g.palette;
+        for (auto &m : pal) {
+            m.base_color[0] *= o.paletteTint[0];
+            m.base_color[1] *= o.paletteTint[1];
+            m.base_color[2] *= o.paletteTint[2];
+        }
+        renderer.setVoxelPalette(pal);
+    } else if (g.useCustomPalette) {
+        renderer.setVoxelPalette(g.palette);
+    }
 
     VeraFrame f = vera_default_frame();
     f.work = VERA_WORLD;
@@ -315,9 +329,16 @@ int runInteractive(const CliOptions &o) {
 
     // Keep the currently active compiled snapshot alive while Vera worker threads reference it
     std::shared_ptr<const CompiledBiomeGraph> activeCompiled = editor.compiled();
+    auto pushPalette = [&](const BiomeGraph &bg) {
+        if (bg.useCustomPalette)
+            renderer.setVoxelPalette(bg.palette);
+        else
+            renderer.setVoxelPalette({});
+    };
     {
         VeraVoxelGenerator gen = activeCompiled->asVeraGenerator();
         renderer.setVoxelGenerator(&gen);
+        pushPalette(editor.graph());
     }
 
     // Camera state
@@ -361,6 +382,8 @@ int runInteractive(const CliOptions &o) {
                     SDL_SetWindowRelativeMouseMode(window, flyMode);
                 } else if (e.key.key == SDLK_G && !overlay.wantCaptureKeyboard()) {
                     editor.open = !editor.open;
+                } else if (e.key.key == SDLK_P && !overlay.wantCaptureKeyboard()) {
+                    editor.showPalettePanel = !editor.showPalettePanel;
                 } else if (e.key.key == SDLK_F8) {
                     editor.showRtPanel = !editor.showRtPanel;
                 }

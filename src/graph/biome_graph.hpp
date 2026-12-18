@@ -1,4 +1,5 @@
 #pragma once
+#include <vera/vera.h>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -32,6 +33,8 @@ enum class NodeKind : uint16_t {
     Voronoi2D,
     DomainWarp2D,
     CaveNoise3D,
+    RiverCarve,
+    ErosionDetail,
     // Math & Shaping
     Add,
     Sub,
@@ -45,10 +48,13 @@ enum class NodeKind : uint16_t {
     Remap,
     Lerp,
     Terrace,
+    Curve,
     // Biome / Terrain
     HeightMask,
     SlopeMask,
     MaterialBlend,
+    ClimateMap,
+    BiomeBlend4,
     OutputTerrain,
     Count
 };
@@ -61,6 +67,9 @@ struct MaterialMeta {
 
 const std::array<MaterialMeta, 24> &voxelMaterials() noexcept;
 const MaterialMeta &voxelMaterialMeta(uint16_t id) noexcept;
+std::array<VeraVoxelMaterial, VERA_VOXEL_PALETTE_SIZE> defaultVoxelPalette() noexcept;
+float linearToSrgb(float c) noexcept;
+float srgbToLinear(float c) noexcept;
 
 struct NodeKindMeta {
     NodeKind kind;
@@ -100,7 +109,36 @@ struct NodeParams {
     int seedOffset = 0;
     // Material
     uint16_t materialId = 0;
+
+    // ClimateMap
+    float tempScale = 0.0018f;
+    float moistScale = 0.0021f;
+    float contScale = 0.0012f;
+
+    // BiomeBlend4 (4 biome climate centers + transition sharpness)
+    std::array<float, 4> biomeTemp{0.18f, 0.48f, 0.84f, 0.56f};
+    std::array<float, 4> biomeMoist{0.74f, 0.78f, 0.18f, 0.42f};
+    float sharpness = 6.5f;
+
+    // RiverCarve
+    float riverWidth = 0.065f;
+    float riverDepth = 16.0f;
+
+    // ErosionDetail
+    float strength = 10.0f;
+    float ridgeSharpness = 1.35f;
+    float talusBias = 0.45f;
+
+    // Curve (monotonic cubic Hermite spline with 2..6 control points)
+    static constexpr int kMaxCurvePoints = 6;
+    int curveCount = 4;
+    std::array<float, kMaxCurvePoints> curveT{0.0f, 0.33f, 0.66f, 1.0f, 1.0f, 1.0f};
+    std::array<float, kMaxCurvePoints> curveV{0.0f, 0.20f, 0.80f, 1.0f, 1.0f, 1.0f};
 };
+
+// Monotonic cubic Hermite (Fritsch-Carlson) evaluation of a Curve node's control points.
+// Remaps x from [p.minVal, p.maxVal] into [0, 1] and clamps outside endpoint range.
+float evalMonotonicCurve(const NodeParams &p, float x) noexcept;
 
 struct Node {
     uint32_t id = 0;
@@ -128,8 +166,12 @@ class BiomeGraph {
     uint32_t nextLinkId = 1;
     std::vector<Node> nodes;
     std::vector<Link> links;
+    bool useCustomPalette = false;
+    std::array<VeraVoxelMaterial, VERA_VOXEL_PALETTE_SIZE> palette{};
 
+    BiomeGraph();
     void clear();
+    void resetPalette();
     uint32_t addNode(NodeKind kind, float x = 0.0f, float y = 0.0f, const std::string &customLabel = "");
     bool removeNode(uint32_t nodeId);
 
@@ -157,6 +199,7 @@ enum class PresetId : uint8_t {
     RedrockMesas = 1,
     Archipelago = 2,
     EmeraldHighlands = 3,
+    Continents = 4,
     Count
 };
 

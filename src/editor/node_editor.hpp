@@ -22,6 +22,7 @@ struct EditorTelemetry {
 struct EditorResult {
     bool graphChanged = false;
     bool immediateRebuild = false; // true for preset/load/link changes (skip debounce)
+    bool paletteChanged = false;   // instant GPU palette upload (zero brick rebuild!)
     bool rtQualityChanged = false;
     bool toggleFlyMode = false;
 };
@@ -30,6 +31,7 @@ class BiomeNodeEditor {
   public:
     bool open = true;
     bool showRtPanel = false;
+    bool showPalettePanel = false;
     std::array<uint32_t, 4> rtQuality{VERA_RT_MEDIUM, VERA_RT_MEDIUM, VERA_RT_MEDIUM, VERA_RT_MEDIUM};
 
     BiomeNodeEditor();
@@ -78,6 +80,9 @@ class BiomeNodeEditor {
     void drawInspector(EditorResult &res);
     void drawMinimap(const EditorTelemetry &t);
     void drawRtWindow(const EditorTelemetry &t, EditorResult &res);
+    void drawPaletteWindow(EditorResult &res);
+    bool drawCurveWidget(engine::graph::NodeParams &p);
+    int draggingCurvePt_ = -1;
 };
 
 } // namespace engine::editor

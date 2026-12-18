@@ -136,7 +136,90 @@ inline void voronoi2D(float x, float z, uint32_t seed, float &outF1, float &outC
     outCell = hashFloat(bestH);
 }
 
-inline void execOps(const std::vector<CompiledOp> &ops, float *regs, float x, float y, float z, float slope) noexcept {
+// Analytical-derivative 2D value noise for fast O(1) hydraulic/thermal erosion detail.
+inline void valueNoise2DGrad(float x, float z, uint32_t seed, float &val, float &dx, float &dz) noexcept {
+    int32_t ix = int32_t(std::floor(x));
+    int32_t iz = int32_t(std::floor(z));
+    float fx = x - float(ix);
+    float fz = z - float(iz);
+    float ux = fx * fx * (3.0f - 2.0f * fx);
+    float uz = fz * fz * (3.0f - 2.0f * fz);
+    float dux = 6.0f * fx * (1.0f - fx);
+    float duz = 6.0f * fz * (1.0f - fz);
+    float v00 = hashFloat(hash3i(ix, 0, iz, seed));
+    float v10 = hashFloat(hash3i(ix + 1, 0, iz, seed));
+    float v01 = hashFloat(hash3i(ix, 0, iz + 1, seed));
+    float v11 = hashFloat(hash3i(ix + 1, 0, iz + 1, seed));
+    float k0 = v00;
+    float k1 = v10 - v00;
+    float k2 = v01 - v00;
+    float k3 = v00 - v10 - v01 + v11;
+    val = k0 + k1 * ux + k2 * uz + k3 * ux * uz;
+    dx = (k1 + k3 * uz) * dux;
+    dz = (k2 + k3 * ux) * duz;
+}
+
+inline CompiledCurveData buildCurveData(const NodeParams &p) noexcept {
+    CompiledCurveData cd{};
+    cd.count = std::clamp(p.curveCount, 2, NodeParams::kMaxCurvePoints);
+    cd.inMin = p.minVal;
+    cd.inMax = p.maxVal;
+    std::array<std::pair<float, float>, NodeParams::kMaxCurvePoints> pts{};
+    for (int i = 0; i < cd.count; ++i)
+        pts[i] = {p.curveT[i], p.curveV[i]};
+    std::sort(pts.begin(), pts.begin() + cd.count, [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (int i = 0; i < cd.count; ++i) {
+        cd.t[i] = pts[i].first;
+        cd.v[i] = pts[i].second;
+    }
+    float d[NodeParams::kMaxCurvePoints]{};
+    for (int i = 0; i < cd.count - 1; ++i) {
+        cd.h[i] = std::max(1e-5f, cd.t[i + 1] - cd.t[i]);
+        d[i] = (cd.v[i + 1] - cd.v[i]) / cd.h[i];
+    }
+    cd.m[0] = d[0];
+    cd.m[cd.count - 1] = d[cd.count - 2];
+    for (int i = 1; i < cd.count - 1; ++i) {
+        cd.m[i] = (d[i - 1] * d[i] <= 0.0f) ? 0.0f : 0.5f * (d[i - 1] + d[i]);
+    }
+    for (int i = 0; i < cd.count - 1; ++i) {
+        if (std::abs(d[i]) < 1e-6f) {
+            cd.m[i] = 0.0f;
+            cd.m[i + 1] = 0.0f;
+        } else {
+            float a = cd.m[i] / d[i];
+            float b = cd.m[i + 1] / d[i];
+            float r2 = a * a + b * b;
+            if (r2 > 9.0f) {
+                float tau = 3.0f / std::sqrt(r2);
+                cd.m[i] = tau * a * d[i];
+                cd.m[i + 1] = tau * b * d[i];
+            }
+        }
+    }
+    return cd;
+}
+
+inline float evalCompiledCurve(const CompiledCurveData &cd, float x) noexcept {
+    const float span = cd.inMax - cd.inMin;
+    const float u = (std::abs(span) > 1e-6f) ? (x - cd.inMin) / span : 0.0f;
+    if (u <= cd.t[0]) return cd.v[0];
+    if (u >= cd.t[cd.count - 1]) return cd.v[cd.count - 1];
+    int seg = 0;
+    for (int i = 0; i < cd.count - 1; ++i) {
+        if (u >= cd.t[i] && u <= cd.t[i + 1]) { seg = i; break; }
+    }
+    const float t = std::clamp((u - cd.t[seg]) / cd.h[seg], 0.0f, 1.0f);
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    return (2.0f * t3 - 3.0f * t2 + 1.0f) * cd.v[seg] +
+           (t3 - 2.0f * t2 + t) * cd.h[seg] * cd.m[seg] +
+           (-2.0f * t3 + 3.0f * t2) * cd.v[seg + 1] +
+           (t3 - t2) * cd.h[seg] * cd.m[seg + 1];
+}
+
+inline void execOps(const CompiledBiomeGraph &cg, const std::vector<CompiledOp> &ops,
+                    float *regs, float x, float y, float z, float slope) noexcept {
     for (const auto &op : ops) {
         switch (op.kind) {
         case NodeKind::WorldCoord:
@@ -262,6 +345,136 @@ inline void execOps(const std::vector<CompiledOp> &ops, float *regs, float x, fl
             regs[op.outReg[0]] = smoothstep01((slope - op.p0) / span);
             break;
         }
+        case NodeKind::Curve: {
+            const auto &cd = cg.curves[op.extraIdx];
+            regs[op.outReg[0]] = evalCompiledCurve(cd, regs[op.inReg[0]]);
+            break;
+        }
+        case NodeKind::ClimateMap: {
+            float px = (op.inReg[0] == 0xffffu) ? x : regs[op.inReg[0]];
+            float pz = (op.inReg[1] == 0xffffu) ? z : regs[op.inReg[1]];
+            float warp = op.p3;
+            float wx = (fbm2D(px * 0.0025f, pz * 0.0025f, op.seed + 101u, 3, 2.0f, 0.5f) - 0.5f) * 2.0f * warp;
+            float wz = (fbm2D(px * 0.0025f, pz * 0.0025f, op.seed + 211u, 3, 2.0f, 0.5f) - 0.5f) * 2.0f * warp;
+            float qx = px + wx;
+            float qz = pz + wz;
+            // Contrast-stretched temperature & moisture so full 0..1 climate space is visited cleanly
+            float tRaw = fbm2D(qx * op.p0, qz * op.p0, op.seed + 307u, 4, 2.03f, 0.5f);
+            float mRaw = fbm2D(qx * op.p1, qz * op.p1, op.seed + 613u, 4, 2.03f, 0.5f);
+            float cRaw = fbm2D(qx * op.p2, qz * op.p2, op.seed + 919u, 4, 2.03f, 0.5f);
+            regs[op.outReg[0]] = std::clamp((tRaw - 0.22f) / 0.56f, 0.0f, 1.0f);
+            regs[op.outReg[1]] = std::clamp((mRaw - 0.22f) / 0.56f, 0.0f, 1.0f);
+            regs[op.outReg[2]] = std::clamp((cRaw - 0.5f) * 2.8f, -1.0f, 1.0f);
+            break;
+        }
+        case NodeKind::BiomeBlend4: {
+            const auto &bd = cg.blends[op.extraIdx];
+            float T = regs[op.inReg[0]];
+            float M = regs[op.inReg[1]];
+            float w[4]{};
+            float maxLog = -1e30f;
+            float logW[4]{};
+            for (int i = 0; i < 4; ++i) {
+                float dt = T - bd.temp[i];
+                float dm = M - bd.moist[i];
+                logW[i] = -bd.sharpness * (dt * dt + dm * dm);
+                if (logW[i] > maxLog) maxLog = logW[i];
+            }
+            float wSum = 0.0f;
+            int domIdx = 0;
+            float bestW = -1.0f;
+            for (int i = 0; i < 4; ++i) {
+                w[i] = std::exp(logW[i] - maxLog);
+                wSum += w[i];
+            }
+            const float invSum = (wSum > 1e-8f) ? (1.0f / wSum) : 0.25f;
+            float hOut = 0.0f;
+            float tOut = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                w[i] *= invSum;
+                if (w[i] > bestW) { bestW = w[i]; domIdx = i; }
+                hOut += w[i] * regs[op.inReg[2 + i]];
+                tOut += w[i] * regs[op.inReg[10 + i]];
+            }
+            // Coherent organic biome border selection (low-frequency noise avoids salt-and-pepper speckling)
+            int matIdx = domIdx;
+            if (bestW < 0.72f) {
+                float n = fbm2D(x * 0.035f, z * 0.035f, op.seed + 547u, 2, 2.0f, 0.5f);
+                float bestScore = -1.0f;
+                for (int i = 0; i < 4; ++i) {
+                    float jitter = (hashFloat(hash3i(i, 19, 31, op.seed)) - 0.5f) * 0.16f + (n - 0.5f) * 0.24f * (i & 1 ? 1.0f : -1.0f);
+                    float sc = w[i] + jitter * w[i];
+                    if (sc > bestScore) { bestScore = sc; matIdx = i; }
+                }
+            }
+            regs[op.outReg[0]] = hOut;
+            regs[op.outReg[1]] = regs[op.inReg[6 + matIdx]];
+            regs[op.outReg[2]] = tOut;
+            regs[op.outReg[3]] = float(domIdx);
+            break;
+        }
+        case NodeKind::RiverCarve: {
+            float px = (op.inReg[0] == 0xffffu) ? x : regs[op.inReg[0]];
+            float pz = (op.inReg[1] == 0xffffu) ? z : regs[op.inReg[1]];
+            float hIn = regs[op.inReg[2]];
+            float waterLvl = regs[op.inReg[3]];
+            float sc = op.p0;
+            float warp = op.p1;
+            float width = std::max(0.005f, op.p2);
+            float depth = std::max(0.0f, op.p3);
+            float bankSmooth = std::clamp(op.p4, 0.05f, 1.0f);
+            float wx = (fbm2D(px * sc * 1.35f, pz * sc * 1.35f, op.seed + 41u, 3, 2.0f, 0.5f) - 0.5f) * 2.0f * warp;
+            float wz = (fbm2D(px * sc * 1.35f, pz * sc * 1.35f, op.seed + 83u, 3, 2.0f, 0.5f) - 0.5f) * 2.0f * warp;
+            float n = perlin2D((px + wx) * sc, (pz + wz) * sc, op.seed + 131u) * 2.0f - 1.0f;
+            float dist = std::abs(n);
+            float bankWidth = width * (1.0f + 2.4f * bankSmooth);
+            float bankMask = 1.0f - smoothstep01(dist / std::max(1e-4f, bankWidth));
+            float chanMask = 1.0f - smoothstep01(dist / width);
+            float riverBed = waterLvl - depth * (0.28f + 0.72f * chanMask);
+            // Smoothly carve terrain down toward riverBed without raising ocean floors
+            float carved = hIn;
+            if (hIn > riverBed && bankMask > 1e-4f) {
+                float blend = std::pow(bankMask, 1.0f + (1.0f - bankSmooth) * 1.4f);
+                carved = hIn + (riverBed - hIn) * blend;
+            }
+            regs[op.outReg[0]] = carved;
+            regs[op.outReg[1]] = std::clamp(bankMask * (hIn > waterLvl - 4.0f ? 1.0f : 0.0f), 0.0f, 1.0f);
+            break;
+        }
+        case NodeKind::ErosionDetail: {
+            float px = (op.inReg[0] == 0xffffu) ? x : regs[op.inReg[0]];
+            float pz = (op.inReg[1] == 0xffffu) ? z : regs[op.inReg[1]];
+            float hIn = regs[op.inReg[2]];
+            float sc = op.p0;
+            float strength = op.p1;
+            float ridgeSharp = std::max(0.0f, op.p2);
+            float talusBias = std::clamp(op.p3, 0.0f, 1.0f);
+            int octs = std::clamp(op.i0, 1, 8);
+            float sum = 0.0f;
+            float amp = 0.55f;
+            float freq = 1.0f;
+            float dSumX = 0.0f, dSumZ = 0.0f;
+            float gullyAcc = 0.0f;
+            for (int i = 0; i < octs; ++i) {
+                float v = 0.0f, gx = 0.0f, gz = 0.0f;
+                valueNoise2DGrad(px * sc * freq, pz * sc * freq, op.seed + uint32_t(i) * 1571u, v, gx, gz);
+                dSumX += gx;
+                dSumZ += gz;
+                float gMag = std::sqrt(dSumX * dSumX + dSumZ * dSumZ);
+                float damp = 1.0f / (1.0f + ridgeSharp * gMag);
+                float ridged = 1.0f - std::abs(2.0f * v - 1.0f);
+                sum += amp * ridged * damp;
+                gullyAcc += amp * (1.0f - ridged) * (1.0f - damp);
+                amp *= 0.52f;
+                freq *= 2.04f;
+            }
+            // Talus bias fills low valleys softly while carving ridges & gullies on higher slopes
+            float elevFactor = smoothstep01((hIn + 2.0f) / 22.0f);
+            float delta = ((sum - 0.52f) - talusBias * 0.35f * gullyAcc) * strength * elevFactor;
+            regs[op.outReg[0]] = hIn + delta;
+            regs[op.outReg[1]] = std::clamp(gullyAcc * 2.2f * elevFactor, 0.0f, 1.0f);
+            break;
+        }
         case NodeKind::MaterialBlend: {
             float mask = regs[op.inReg[2]];
             regs[op.outReg[0]] = (mask >= op.p0) ? regs[op.inReg[1]] : regs[op.inReg[0]];
@@ -292,7 +505,7 @@ float CompiledBiomeGraph::evalHeightOnly(float x, float z) const noexcept {
         return 0.0f;
     float regs[kMaxRegs];
     std::memcpy(regs, constInit.data(), constInit.size() * sizeof(float));
-    execOps(heightOps, regs, x, 0.0f, z, 0.0f);
+    execOps(*this, heightOps, regs, x, 0.0f, z, 0.0f);
     float h = regs[regHeight];
     return std::isfinite(h) ? std::clamp(h, -256.0f, 256.0f) : 0.0f;
 }
@@ -317,7 +530,7 @@ VeraVoxelColumn CompiledBiomeGraph::evalColumn(float x, float z) const noexcept 
 
     float regs[kMaxRegs];
     std::memcpy(regs, constInit.data(), constInit.size() * sizeof(float));
-    execOps(columnOps, regs, x, h0, z, slope);
+    execOps(*this, columnOps, regs, x, h0, z, slope);
 
     out.height = std::isfinite(regs[regHeight]) ? std::clamp(regs[regHeight], -256.0f, 256.0f) : h0;
     out.water_level = std::isfinite(regs[regWater]) ? regs[regWater] : defaultWaterLevel;
@@ -384,7 +597,7 @@ uint8_t CompiledBiomeGraph::evalVoxel(float x, float y, float z, const VeraVoxel
         if (hasCave3D && lod <= 2u && depth > 1.2f && depth < 17.5f && y > col.water_level + 0.6f) {
             float regs[kMaxRegs];
             std::memcpy(regs, constInit.data(), constInit.size() * sizeof(float));
-            execOps(caveOps, regs, x, y, z, col.slope);
+            execOps(*this, caveOps, regs, x, y, z, col.slope);
             if (regs[regCave] > 0.0f)
                 return 0u;
         }
@@ -481,9 +694,9 @@ std::shared_ptr<const CompiledBiomeGraph> compileBiomeGraph(const BiomeGraph &gr
             CompiledOp op{};
             op.kind = n->kind;
             op.seed = uint32_t(splitmix64(graph.seed + uint64_t(n->id) * 1315423911ull + uint64_t(n->params.seedOffset) * 2654435761ull));
-            for (size_t i = 0; i < n->outputs.size() && i < 3; ++i)
+            for (size_t i = 0; i < n->outputs.size() && i < 4; ++i)
                 op.outReg[i] = outPinReg[n->outputs[i].id];
-            for (size_t i = 0; i < n->inputs.size() && i < 3; ++i) {
+            for (size_t i = 0; i < n->inputs.size() && i < 14; ++i) {
                 auto it = pinDriver.find(n->inputs[i].id);
                 if (it != pinDriver.end())
                     op.inReg[i] = outPinReg[it->second];
@@ -545,6 +758,47 @@ std::shared_ptr<const CompiledBiomeGraph> compileBiomeGraph(const BiomeGraph &gr
                 op.p0 = n->params.minVal;
                 op.p1 = n->params.maxVal;
                 op.p2 = n->params.smoothness;
+                break;
+            case NodeKind::Curve:
+                op.extraIdx = uint16_t(out->curves.size());
+                out->curves.push_back(buildCurveData(n->params));
+                break;
+            case NodeKind::ClimateMap:
+                if (!pinDriver.count(n->inputs[0].id)) op.inReg[0] = 0xffffu;
+                if (!pinDriver.count(n->inputs[1].id)) op.inReg[1] = 0xffffu;
+                op.p0 = n->params.tempScale;
+                op.p1 = n->params.moistScale;
+                op.p2 = n->params.contScale;
+                op.p3 = n->params.warpAmp;
+                break;
+            case NodeKind::BiomeBlend4: {
+                op.extraIdx = uint16_t(out->blends.size());
+                CompiledBiomeBlendData bd{};
+                for (int i = 0; i < 4; ++i) {
+                    bd.temp[i] = n->params.biomeTemp[i];
+                    bd.moist[i] = n->params.biomeMoist[i];
+                }
+                bd.sharpness = std::clamp(n->params.sharpness, 0.25f, 40.0f);
+                out->blends.push_back(bd);
+                break;
+            }
+            case NodeKind::RiverCarve:
+                if (!pinDriver.count(n->inputs[0].id)) op.inReg[0] = 0xffffu;
+                if (!pinDriver.count(n->inputs[1].id)) op.inReg[1] = 0xffffu;
+                op.p0 = n->params.scale;
+                op.p1 = n->params.warpAmp;
+                op.p2 = n->params.riverWidth;
+                op.p3 = n->params.riverDepth;
+                op.p4 = n->params.smoothness;
+                break;
+            case NodeKind::ErosionDetail:
+                if (!pinDriver.count(n->inputs[0].id)) op.inReg[0] = 0xffffu;
+                if (!pinDriver.count(n->inputs[1].id)) op.inReg[1] = 0xffffu;
+                op.p0 = n->params.scale;
+                op.p1 = n->params.strength;
+                op.p2 = n->params.ridgeSharpness;
+                op.p3 = n->params.talusBias;
+                op.i0 = n->params.octaves;
                 break;
             case NodeKind::MaterialBlend:
                 op.p0 = n->params.value;

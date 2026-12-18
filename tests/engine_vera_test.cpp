@@ -58,6 +58,30 @@ int main() {
         renderer.setVoxelGenerator(&gen2);
         capture(pix2, dep2);
 
+        // 3. Switch live to Continents multi-biome preset + custom palette, then live-tint palette
+        //    WITHOUT calling vera_rebuild_voxel_world or setVoxelGenerator!
+        BiomeGraph gCont = makePreset(PresetId::Continents, 1337);
+        auto cCont = compileBiomeGraph(gCont, 3);
+        if (!cCont || !cCont->valid)
+            throw std::runtime_error("Failed to compile Continents");
+        VeraVoxelGenerator gen3 = cCont->asVeraGenerator();
+        renderer.setVoxelGenerator(&gen3);
+        renderer.setVoxelPalette(gCont.palette);
+
+        std::vector<uint32_t> pixCont, pixTinted;
+        std::vector<float> depCont, depTinted;
+        capture(pixCont, depCont);
+
+        auto tintedPal = gCont.palette;
+        for (auto &m : tintedPal) {
+            m.base_color[0] = 0.82f;
+            m.base_color[1] = 0.14f;
+            m.base_color[2] = 0.68f;
+        }
+        renderer.setVoxelPalette(tintedPal); // zero brick rebuild!
+        capture(pixTinted, depTinted);
+
+        renderer.setVoxelPalette({}); // reset to default
         uint32_t valErr = vera_validation_errors(renderer.get());
         renderer.setVoxelGenerator(nullptr);
 
@@ -78,6 +102,20 @@ int main() {
             throw std::runtime_error("Degenerate empty render");
         if (rgbDiff < pix1.size() / 5 || depthDiff < pix1.size() / 6)
             throw std::runtime_error("Switching from Alpine Peaks to Redrock Mesas did not change output enough");
+
+        uint32_t contNan = 0, contHits = 0, palRgbDiff = 0, palDepthDiff = 0;
+        for (size_t i = 0; i < pixCont.size(); ++i) {
+            if (!std::isfinite(depCont[i]) || !std::isfinite(depTinted[i])) ++contNan;
+            if (depCont[i] < 0.9999f) ++contHits;
+            if (pixCont[i] != pixTinted[i]) ++palRgbDiff;
+            if (std::abs(depCont[i] - depTinted[i]) > 1e-5f) ++palDepthDiff;
+        }
+        std::printf("engine-vera-test [continents+palette]: hits=%u palRgbDiff=%u palDepthDiff=%u nanDepth=%u\n",
+                    contHits, palRgbDiff, palDepthDiff, contNan);
+        if (contNan != 0) throw std::runtime_error("NaN depth values in Continents/palette render");
+        if (contHits < pixCont.size() / 6) throw std::runtime_error("Degenerate Continents render");
+        if (palRgbDiff < pixCont.size() / 5) throw std::runtime_error("Live palette swap did not change pixels enough");
+        if (palDepthDiff != 0) throw std::runtime_error("Live palette swap unexpectedly changed geometry depth");
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "engine-vera-test FAILED: %s\n", e.what());

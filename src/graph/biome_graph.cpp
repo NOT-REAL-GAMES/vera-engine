@@ -1,6 +1,7 @@
 #include "graph/biome_graph.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <unordered_set>
 
 namespace engine::graph {
@@ -40,6 +41,87 @@ const MaterialMeta &voxelMaterialMeta(uint16_t id) noexcept {
     return m[id % m.size()];
 }
 
+std::array<VeraVoxelMaterial, VERA_VOXEL_PALETTE_SIZE> defaultVoxelPalette() noexcept {
+    std::array<VeraVoxelMaterial, VERA_VOXEL_PALETTE_SIZE> out{};
+    vera_get_voxel_palette(nullptr, out.data(), uint32_t(out.size()));
+    return out;
+}
+
+float linearToSrgb(float c) noexcept {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
+float srgbToLinear(float c) noexcept {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+float evalMonotonicCurve(const NodeParams &p, float x) noexcept {
+    const int n = std::clamp(p.curveCount, 2, NodeParams::kMaxCurvePoints);
+    // Sort local copy by t to guarantee monotone domain
+    std::array<std::pair<float, float>, NodeParams::kMaxCurvePoints> pts{};
+    for (int i = 0; i < n; ++i)
+        pts[i] = {p.curveT[i], p.curveV[i]};
+    std::sort(pts.begin(), pts.begin() + n, [](const auto &a, const auto &b) { return a.first < b.first; });
+
+    const float span = p.maxVal - p.minVal;
+    const float u = (std::abs(span) > 1e-6f) ? (x - p.minVal) / span : 0.0f;
+    if (u <= pts[0].first)
+        return pts[0].second;
+    if (u >= pts[n - 1].first)
+        return pts[n - 1].second;
+
+    // Fritsch-Carlson monotonic cubic Hermite tangents
+    float d[NodeParams::kMaxCurvePoints]{};
+    float h[NodeParams::kMaxCurvePoints]{};
+    float m[NodeParams::kMaxCurvePoints]{};
+    for (int i = 0; i < n - 1; ++i) {
+        h[i] = std::max(1e-5f, pts[i + 1].first - pts[i].first);
+        d[i] = (pts[i + 1].second - pts[i].second) / h[i];
+    }
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (int i = 1; i < n - 1; ++i) {
+        if (d[i - 1] * d[i] <= 0.0f) {
+            m[i] = 0.0f;
+        } else {
+            m[i] = 0.5f * (d[i - 1] + d[i]);
+        }
+    }
+    for (int i = 0; i < n - 1; ++i) {
+        if (std::abs(d[i]) < 1e-6f) {
+            m[i] = 0.0f;
+            m[i + 1] = 0.0f;
+        } else {
+            float a = m[i] / d[i];
+            float b = m[i + 1] / d[i];
+            float r2 = a * a + b * b;
+            if (r2 > 9.0f) {
+                float tau = 3.0f / std::sqrt(r2);
+                m[i] = tau * a * d[i];
+                m[i + 1] = tau * b * d[i];
+            }
+        }
+    }
+
+    int seg = 0;
+    for (int i = 0; i < n - 1; ++i) {
+        if (u >= pts[i].first && u <= pts[i + 1].first) {
+            seg = i;
+            break;
+        }
+    }
+    const float t = std::clamp((u - pts[seg].first) / h[seg], 0.0f, 1.0f);
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    const float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+    const float h10 = t3 - 2.0f * t2 + t;
+    const float h01 = -2.0f * t3 + 3.0f * t2;
+    const float h11 = t3 - t2;
+    return h00 * pts[seg].second + h10 * h[seg] * m[seg] + h01 * pts[seg + 1].second + h11 * h[seg] * m[seg + 1];
+}
+
 static constexpr std::array<NodeKindMeta, size_t(NodeKind::Count)> kNodeKinds{{
     {NodeKind::WorldCoord, "WorldCoord", "World Coord", NodeCategory::Inputs},
     {NodeKind::Constant, "Constant", "Constant", NodeCategory::Inputs},
@@ -51,6 +133,8 @@ static constexpr std::array<NodeKindMeta, size_t(NodeKind::Count)> kNodeKinds{{
     {NodeKind::Voronoi2D, "Voronoi2D", "Voronoi 2D", NodeCategory::Noise},
     {NodeKind::DomainWarp2D, "DomainWarp2D", "Domain Warp 2D", NodeCategory::Noise},
     {NodeKind::CaveNoise3D, "CaveNoise3D", "Cave Noise 3D", NodeCategory::Noise},
+    {NodeKind::RiverCarve, "RiverCarve", "River Carve", NodeCategory::Noise},
+    {NodeKind::ErosionDetail, "ErosionDetail", "Erosion Detail", NodeCategory::Noise},
     {NodeKind::Add, "Add", "Add", NodeCategory::Math},
     {NodeKind::Sub, "Sub", "Subtract", NodeCategory::Math},
     {NodeKind::Mul, "Mul", "Multiply", NodeCategory::Math},
@@ -63,9 +147,12 @@ static constexpr std::array<NodeKindMeta, size_t(NodeKind::Count)> kNodeKinds{{
     {NodeKind::Remap, "Remap", "Remap", NodeCategory::Math},
     {NodeKind::Lerp, "Lerp", "Lerp", NodeCategory::Math},
     {NodeKind::Terrace, "Terrace", "Terrace", NodeCategory::Math},
+    {NodeKind::Curve, "Curve", "Curve", NodeCategory::Math},
     {NodeKind::HeightMask, "HeightMask", "Height Mask", NodeCategory::Biome},
     {NodeKind::SlopeMask, "SlopeMask", "Slope Mask", NodeCategory::Biome},
     {NodeKind::MaterialBlend, "MaterialBlend", "Material Blend", NodeCategory::Biome},
+    {NodeKind::ClimateMap, "ClimateMap", "Climate Map", NodeCategory::Biome},
+    {NodeKind::BiomeBlend4, "BiomeBlend4", "Biome Blend 4", NodeCategory::Biome},
     {NodeKind::OutputTerrain, "OutputTerrain", "Output Terrain", NodeCategory::Biome},
 }};
 
@@ -94,12 +181,22 @@ const char *nodeCategoryName(NodeCategory cat) noexcept {
     return "Other";
 }
 
+BiomeGraph::BiomeGraph() {
+    resetPalette();
+}
+
+void BiomeGraph::resetPalette() {
+    palette = defaultVoxelPalette();
+    useCustomPalette = false;
+}
+
 void BiomeGraph::clear() {
     nodes.clear();
     links.clear();
     nextNodeId = 1;
     nextPinId = 1;
     nextLinkId = 1;
+    resetPalette();
 }
 
 uint32_t BiomeGraph::addNode(NodeKind kind, float x, float y, const std::string &customLabel) {
@@ -246,12 +343,83 @@ uint32_t BiomeGraph::addNode(NodeKind kind, float x, float y, const std::string 
         n.params.maxVal = 1.15f;
         addOut("Mask", PinType::Float);
         break;
+    case NodeKind::RiverCarve:
+        n.params.scale = 0.0026f;
+        n.params.warpAmp = 55.0f;
+        n.params.riverWidth = 0.065f;
+        n.params.riverDepth = 16.0f;
+        n.params.smoothness = 0.45f;
+        n.params.seedOffset = 17;
+        addIn("X", PinType::Float, 0.0f);
+        addIn("Z", PinType::Float, 0.0f);
+        addIn("Height", PinType::Float, 10.0f);
+        addIn("WaterLevel", PinType::Float, -2.25f);
+        addOut("CarvedHeight", PinType::Float);
+        addOut("RiverMask", PinType::Float);
+        break;
+    case NodeKind::ErosionDetail:
+        n.params.scale = 0.014f;
+        n.params.strength = 10.0f;
+        n.params.ridgeSharpness = 1.35f;
+        n.params.talusBias = 0.45f;
+        n.params.octaves = 4;
+        n.params.seedOffset = 31;
+        addIn("X", PinType::Float, 0.0f);
+        addIn("Z", PinType::Float, 0.0f);
+        addIn("Height", PinType::Float, 10.0f);
+        addOut("ErodedHeight", PinType::Float);
+        addOut("ErosionMask", PinType::Float);
+        break;
+    case NodeKind::Curve:
+        n.params.minVal = 0.0f;
+        n.params.maxVal = 1.0f;
+        n.params.curveCount = 4;
+        n.params.curveT = {0.0f, 0.33f, 0.66f, 1.0f, 1.0f, 1.0f};
+        n.params.curveV = {0.0f, 0.20f, 0.80f, 1.0f, 1.0f, 1.0f};
+        addIn("X", PinType::Float, 0.5f);
+        addOut("Out", PinType::Float);
+        break;
     case NodeKind::MaterialBlend:
         n.params.value = 0.5f; // threshold
         addIn("Mat A", PinType::Material, 0.0f);
         addIn("Mat B", PinType::Material, 4.0f);
         addIn("Mask", PinType::Float, 0.0f);
         addOut("Mat", PinType::Material);
+        break;
+    case NodeKind::ClimateMap:
+        n.params.tempScale = 0.0018f;
+        n.params.moistScale = 0.0021f;
+        n.params.contScale = 0.0012f;
+        n.params.warpAmp = 65.0f;
+        n.params.seedOffset = 5;
+        addIn("X", PinType::Float, 0.0f);
+        addIn("Z", PinType::Float, 0.0f);
+        addOut("Temperature", PinType::Float);
+        addOut("Moisture", PinType::Float);
+        addOut("Continentalness", PinType::Float);
+        break;
+    case NodeKind::BiomeBlend4:
+        n.params.biomeTemp = {0.18f, 0.48f, 0.84f, 0.56f};
+        n.params.biomeMoist = {0.74f, 0.78f, 0.18f, 0.42f};
+        n.params.sharpness = 6.5f;
+        addIn("Temp", PinType::Float, 0.5f);
+        addIn("Moist", PinType::Float, 0.5f);
+        addIn("H0", PinType::Float, 34.0f);
+        addIn("H1", PinType::Float, 14.0f);
+        addIn("H2", PinType::Float, 22.0f);
+        addIn("H3", PinType::Float, 4.0f);
+        addIn("Mat0", PinType::Material, 9.0f);
+        addIn("Mat1", PinType::Material, 0.0f);
+        addIn("Mat2", PinType::Material, 6.0f);
+        addIn("Mat3", PinType::Material, 7.0f);
+        addIn("Trees0", PinType::Float, 0.12f);
+        addIn("Trees1", PinType::Float, 0.55f);
+        addIn("Trees2", PinType::Float, 0.03f);
+        addIn("Trees3", PinType::Float, 0.10f);
+        addOut("Height", PinType::Float);
+        addOut("Material", PinType::Material);
+        addOut("TreeDensity", PinType::Float);
+        addOut("DominantBiome", PinType::Float);
         break;
     case NodeKind::OutputTerrain:
         addIn("Height", PinType::Float, 4.0f);
@@ -405,6 +573,7 @@ const char *presetName(PresetId id) noexcept {
     case PresetId::RedrockMesas: return "Redrock Mesas";
     case PresetId::Archipelago: return "Archipelago";
     case PresetId::EmeraldHighlands: return "Emerald Highlands";
+    case PresetId::Continents: return "Continents";
     case PresetId::Count: break;
     }
     return "Alpine Peaks";
@@ -420,6 +589,7 @@ std::optional<PresetId> presetFromString(const std::string &s) noexcept {
     if (low == "redrock" || low == "redrockmesas" || low == "mesas") return PresetId::RedrockMesas;
     if (low == "archipelago" || low == "islands") return PresetId::Archipelago;
     if (low == "emerald" || low == "emeraldhighlands" || low == "highlands") return PresetId::EmeraldHighlands;
+    if (low == "continents" || low == "continent" || low == "world" || low == "multibiome") return PresetId::Continents;
     return std::nullopt;
 }
 
@@ -660,7 +830,7 @@ BiomeGraph makePreset(PresetId id, uint64_t seed) {
         g.addLink(g.outputPin(mBeach, 0), g.inputPin(out, 4));
         g.addLink(g.outputPin(mBasalt, 0), g.inputPin(out, 5));
         g.addLink(g.outputPin(treesC, 0), g.inputPin(out, 6));
-    } else { // EmeraldHighlands
+    } else if (id == PresetId::EmeraldHighlands) { // EmeraldHighlands
         uint32_t coord = g.addNode(NodeKind::WorldCoord, 30, 150);
         uint32_t warp = g.addNode(NodeKind::DomainWarp2D, 220, 110, "Highland Warp");
         g.findNode(warp)->params.scale = 0.005f;
@@ -723,6 +893,190 @@ BiomeGraph makePreset(PresetId id, uint64_t seed) {
         g.addLink(g.outputPin(mDirt, 0), g.inputPin(out, 4));
         g.addLink(g.outputPin(mMossRock, 0), g.inputPin(out, 5));
         g.addLink(g.outputPin(treesC, 0), g.inputPin(out, 6));
+    } else if (id == PresetId::Continents) {
+        // Flagship Multi-Biome World: ClimateMap -> Continental Shelf Curve + BiomeBlend4
+        // (Snowy Alpine, Emerald Forest, Redrock Mesas, Sand Beaches) -> ErosionDetail -> RiverCarve
+        uint32_t coord = g.addNode(NodeKind::WorldCoord, -170, 260);
+        uint32_t climate = g.addNode(NodeKind::ClimateMap, 40, 80, "World Climate");
+        g.addLink(g.outputPin(coord, 0), g.inputPin(climate, 0));
+        g.addLink(g.outputPin(coord, 1), g.inputPin(climate, 1));
+        auto *cp = &g.findNode(climate)->params;
+        cp->tempScale = 0.0020f;
+        cp->moistScale = 0.0022f;
+        cp->contScale = 0.0014f;
+        cp->warpAmp = 75.0f;
+        cp->seedOffset = 7;
+
+        // Continental shelf curve: maps Continentalness [-1, 1] -> [0.15, 1.35] height multiplier
+        uint32_t shelfCurve = g.addNode(NodeKind::Curve, 290, 40, "Continental Shelf");
+        auto *scp = &g.findNode(shelfCurve)->params;
+        scp->minVal = -1.0f;
+        scp->maxVal = 1.0f;
+        scp->curveCount = 5;
+        scp->curveT = {0.0f, 0.22f, 0.45f, 0.72f, 1.0f, 1.0f};
+        scp->curveV = {0.22f, 0.52f, 0.92f, 1.25f, 1.55f, 1.55f};
+        g.addLink(g.outputPin(climate, 2), g.inputPin(shelfCurve, 0));
+
+        // Biome 0 (Cold/Wet): Snowy Alpine Peaks
+        uint32_t alpineN = g.addNode(NodeKind::RidgedNoise2D, 290, 210, "Alpine Ridges");
+        g.addLink(g.outputPin(coord, 0), g.inputPin(alpineN, 0));
+        g.addLink(g.outputPin(coord, 1), g.inputPin(alpineN, 1));
+        g.findNode(alpineN)->params.scale = 0.0055f;
+        g.findNode(alpineN)->params.octaves = 5;
+        g.findNode(alpineN)->params.seedOffset = 11;
+        uint32_t alpineH = g.addNode(NodeKind::Remap, 520, 210, "Alpine Height");
+        g.findNode(alpineH)->params.minVal = 0.0f;
+        g.findNode(alpineH)->params.maxVal = 1.0f;
+        g.findNode(alpineH)->params.outMin = 14.0f;
+        g.findNode(alpineH)->params.outMax = 76.0f;
+        g.addLink(g.outputPin(alpineN, 0), g.inputPin(alpineH, 0));
+
+        // Biome 1 (Temperate/Lush): Emerald Forest
+        uint32_t forestN = g.addNode(NodeKind::FBM2D, 290, 350, "Forest Hills");
+        g.addLink(g.outputPin(coord, 0), g.inputPin(forestN, 0));
+        g.addLink(g.outputPin(coord, 1), g.inputPin(forestN, 1));
+        g.findNode(forestN)->params.scale = 0.0065f;
+        g.findNode(forestN)->params.octaves = 4;
+        g.findNode(forestN)->params.seedOffset = 23;
+        uint32_t forestH = g.addNode(NodeKind::Remap, 520, 350, "Forest Height");
+        g.findNode(forestH)->params.minVal = 0.0f;
+        g.findNode(forestH)->params.maxVal = 1.0f;
+        g.findNode(forestH)->params.outMin = 3.0f;
+        g.findNode(forestH)->params.outMax = 28.0f;
+        g.addLink(g.outputPin(forestN, 0), g.inputPin(forestH, 0));
+
+        // Biome 2 (Hot/Arid): Redrock Mesas
+        uint32_t mesaN = g.addNode(NodeKind::FBM2D, 290, 490, "Mesa Base");
+        g.addLink(g.outputPin(coord, 0), g.inputPin(mesaN, 0));
+        g.addLink(g.outputPin(coord, 1), g.inputPin(mesaN, 1));
+        g.findNode(mesaN)->params.scale = 0.0052f;
+        g.findNode(mesaN)->params.octaves = 4;
+        g.findNode(mesaN)->params.seedOffset = 41;
+        uint32_t mesaR = g.addNode(NodeKind::Remap, 520, 490, "Mesa Range");
+        g.findNode(mesaR)->params.minVal = 0.0f;
+        g.findNode(mesaR)->params.maxVal = 1.0f;
+        g.findNode(mesaR)->params.outMin = 4.0f;
+        g.findNode(mesaR)->params.outMax = 46.0f;
+        g.addLink(g.outputPin(mesaN, 0), g.inputPin(mesaR, 0));
+        uint32_t mesaH = g.addNode(NodeKind::Terrace, 740, 490, "Mesa Terraces");
+        g.findNode(mesaH)->params.steps = 5;
+        g.findNode(mesaH)->params.minVal = 4.0f;
+        g.findNode(mesaH)->params.maxVal = 46.0f;
+        g.findNode(mesaH)->params.smoothness = 0.16f;
+        g.addLink(g.outputPin(mesaR, 0), g.inputPin(mesaH, 0));
+
+        // Biome 3 (Coastal/Lowland): Sand Beaches & Archipelago
+        uint32_t coastN = g.addNode(NodeKind::FBM2D, 290, 630, "Coastal Dunes");
+        g.addLink(g.outputPin(coord, 0), g.inputPin(coastN, 0));
+        g.addLink(g.outputPin(coord, 1), g.inputPin(coastN, 1));
+        g.findNode(coastN)->params.scale = 0.008f;
+        g.findNode(coastN)->params.octaves = 3;
+        g.findNode(coastN)->params.seedOffset = 59;
+        uint32_t coastH = g.addNode(NodeKind::Remap, 520, 630, "Coast Height");
+        g.findNode(coastH)->params.minVal = 0.0f;
+        g.findNode(coastH)->params.maxVal = 1.0f;
+        g.findNode(coastH)->params.outMin = -6.0f;
+        g.findNode(coastH)->params.outMax = 9.0f;
+        g.addLink(g.outputPin(coastN, 0), g.inputPin(coastH, 0));
+
+        // Materials & tree densities for the 4 biomes
+        uint32_t mSnow = matNode(9, 740, 640, "Alpine Snow");
+        uint32_t mMeadow = matNode(0, 740, 710, "Meadow Grass");
+        uint32_t mSandstone = matNode(6, 740, 780, "Redrock Sandstone");
+        uint32_t mBeach = matNode(7, 740, 850, "Beach Sand");
+        uint32_t mGravel = matNode(8, 1220, 600, "Riverbank Gravel");
+        uint32_t mDirt = matNode(3, 1460, 600, "Topsoil");
+        uint32_t mCliff = matNode(4, 1460, 670, "Cliff Limestone");
+
+        uint32_t blend4 = g.addNode(NodeKind::BiomeBlend4, 980, 180, "Multi-Biome Blend");
+        auto *bp = &g.findNode(blend4)->params;
+        bp->biomeTemp = {0.20f, 0.48f, 0.82f, 0.62f};
+        bp->biomeMoist = {0.72f, 0.80f, 0.20f, 0.45f};
+        bp->sharpness = 18.0f;
+        g.addLink(g.outputPin(climate, 0), g.inputPin(blend4, 0));
+        g.addLink(g.outputPin(climate, 1), g.inputPin(blend4, 1));
+        g.addLink(g.outputPin(alpineH, 0), g.inputPin(blend4, 2));
+        g.addLink(g.outputPin(forestH, 0), g.inputPin(blend4, 3));
+        g.addLink(g.outputPin(mesaH, 0), g.inputPin(blend4, 4));
+        g.addLink(g.outputPin(coastH, 0), g.inputPin(blend4, 5));
+        g.addLink(g.outputPin(mSnow, 0), g.inputPin(blend4, 6));
+        g.addLink(g.outputPin(mMeadow, 0), g.inputPin(blend4, 7));
+        g.addLink(g.outputPin(mSandstone, 0), g.inputPin(blend4, 8));
+        g.addLink(g.outputPin(mBeach, 0), g.inputPin(blend4, 9));
+
+        // Modulate biome height by continental shelf curve
+        uint32_t contMul = g.addNode(NodeKind::Mul, 1220, 100, "Apply Continent Shelf");
+        g.addLink(g.outputPin(blend4, 0), g.inputPin(contMul, 0));
+        g.addLink(g.outputPin(shelfCurve, 0), g.inputPin(contMul, 1));
+
+        // Analytical hydraulic/thermal erosion gullies
+        uint32_t erosion = g.addNode(NodeKind::ErosionDetail, 1440, 100, "Hydraulic Erosion");
+        auto *ep = &g.findNode(erosion)->params;
+        ep->scale = 0.015f;
+        ep->strength = 9.0f;
+        ep->ridgeSharpness = 1.45f;
+        ep->talusBias = 0.42f;
+        ep->octaves = 4;
+        ep->seedOffset = 31;
+        g.addLink(g.outputPin(contMul, 0), g.inputPin(erosion, 2));
+
+        // Meandering river valleys carving down below sea level
+        uint32_t waterC = constNode(0.0f, 1220, 260, "Sea Level");
+        uint32_t river = g.addNode(NodeKind::RiverCarve, 1660, 100, "Meandering Rivers");
+        auto *rp = &g.findNode(river)->params;
+        rp->scale = 0.0028f;
+        rp->warpAmp = 64.0f;
+        rp->riverWidth = 0.075f;
+        rp->riverDepth = 14.0f;
+        rp->smoothness = 0.48f;
+        rp->seedOffset = 19;
+        g.addLink(g.outputPin(erosion, 0), g.inputPin(river, 2));
+        g.addLink(g.outputPin(waterC, 0), g.inputPin(river, 3));
+
+        // Blend riverbank gravel/sand along carved channels + snow on high peaks
+        uint32_t riverMat = g.addNode(NodeKind::MaterialBlend, 1660, 340, "Riverbank Gravel");
+        g.findNode(riverMat)->params.value = 0.25f;
+        g.addLink(g.outputPin(blend4, 1), g.inputPin(riverMat, 0));
+        g.addLink(g.outputPin(mGravel, 0), g.inputPin(riverMat, 1));
+        g.addLink(g.outputPin(river, 1), g.inputPin(riverMat, 2));
+
+        uint32_t highSnow = g.addNode(NodeKind::HeightMask, 1660, 490, "High Snowline");
+        g.findNode(highSnow)->params.minVal = 40.0f;
+        g.findNode(highSnow)->params.maxVal = 120.0f;
+        g.findNode(highSnow)->params.smoothness = 6.0f;
+        g.addLink(g.outputPin(river, 0), g.inputPin(highSnow, 0));
+
+        uint32_t finalMat = g.addNode(NodeKind::MaterialBlend, 1890, 360, "Snow Caps");
+        g.findNode(finalMat)->params.value = 0.45f;
+        g.addLink(g.outputPin(riverMat, 0), g.inputPin(finalMat, 0));
+        g.addLink(g.outputPin(mSnow, 0), g.inputPin(finalMat, 1));
+        g.addLink(g.outputPin(highSnow, 0), g.inputPin(finalMat, 2));
+
+        uint32_t out = g.addNode(NodeKind::OutputTerrain, 2120, 180);
+        g.addLink(g.outputPin(river, 0), g.inputPin(out, 0));
+        g.addLink(g.outputPin(waterC, 0), g.inputPin(out, 1));
+        g.addLink(g.outputPin(finalMat, 0), g.inputPin(out, 3));
+        g.addLink(g.outputPin(mDirt, 0), g.inputPin(out, 4));
+        g.addLink(g.outputPin(mCliff, 0), g.inputPin(out, 5));
+        g.addLink(g.outputPin(blend4, 2), g.inputPin(out, 6));
+
+        // Rich custom-tuned palette for Continents
+        g.useCustomPalette = true;
+        // 0: vibrant emerald meadow
+        g.palette[0].base_color[0] = 0.13f; g.palette[0].base_color[1] = 0.42f; g.palette[0].base_color[2] = 0.11f;
+        // 6: warm terracotta redrock
+        g.palette[6].base_color[0] = 0.62f; g.palette[6].base_color[1] = 0.25f; g.palette[6].base_color[2] = 0.12f;
+        // 7: golden coastal sand
+        g.palette[7].base_color[0] = 0.72f; g.palette[7].base_color[1] = 0.60f; g.palette[7].base_color[2] = 0.34f;
+        // 8: cool wet river gravel
+        g.palette[8].base_color[0] = 0.26f; g.palette[8].base_color[1] = 0.28f; g.palette[8].base_color[2] = 0.30f;
+        g.palette[8].roughness = 0.62f;
+        // 9: crisp glacial snow
+        g.palette[9].base_color[0] = 0.88f; g.palette[9].base_color[1] = 0.92f; g.palette[9].base_color[2] = 0.98f;
+        g.palette[9].roughness = 0.48f;
+        // 20: deep turquoise ocean/river water
+        g.palette[20].base_color[0] = 0.04f; g.palette[20].base_color[1] = 0.32f; g.palette[20].base_color[2] = 0.44f;
+        g.palette[20].roughness = 0.08f;
     }
 
     return g;

@@ -82,18 +82,32 @@ void BiomeNodeEditor::refreshMinimap(float cx, float cz) {
             float wx = cx - half + (float(ix) + 0.5f) * step;
             VeraVoxelColumn c = compiled_->evalColumn(wx, wz);
             float r, g, b;
+            auto matSrgb = [&](uint16_t id, float &sr, float &sg, float &sb) {
+                if (graph_.useCustomPalette) {
+                    const auto &pm = graph_.palette[id % VERA_VOXEL_PALETTE_SIZE];
+                    sr = linearToSrgb(pm.base_color[0]);
+                    sg = linearToSrgb(pm.base_color[1]);
+                    sb = linearToSrgb(pm.base_color[2]);
+                } else {
+                    const auto &m = voxelMaterialMeta(id);
+                    sr = m.r; sg = m.g; sb = m.b;
+                }
+            };
             if (c.height < c.water_level) {
                 float depth = std::clamp((c.water_level - c.height) / 14.0f, 0.0f, 1.0f);
-                r = 0.14f * (1.0f - 0.5f * depth);
-                g = 0.42f * (1.0f - 0.45f * depth);
-                b = 0.58f * (1.0f - 0.25f * depth);
+                float wr, wg, wb;
+                matSrgb(c.water_mat, wr, wg, wb);
+                r = wr * (1.0f - 0.5f * depth);
+                g = wg * (1.0f - 0.45f * depth);
+                b = wb * (1.0f - 0.25f * depth);
             } else {
-                const auto &m = voxelMaterialMeta(c.surface_mat);
+                float mr, mg, mb;
+                matSrgb(c.surface_mat, mr, mg, mb);
                 float elev = std::clamp((c.height + 10.0f) / 70.0f, 0.0f, 1.0f);
                 float shade = std::clamp(0.72f + elev * 0.35f - std::min(c.slope, 1.5f) * 0.16f, 0.38f, 1.15f);
-                r = std::clamp(m.r * shade, 0.0f, 1.0f);
-                g = std::clamp(m.g * shade, 0.0f, 1.0f);
-                b = std::clamp(m.b * shade, 0.0f, 1.0f);
+                r = std::clamp(mr * shade, 0.0f, 1.0f);
+                g = std::clamp(mg * shade, 0.0f, 1.0f);
+                b = std::clamp(mb * shade, 0.0f, 1.0f);
                 // Subtle elevation contour lines every 10 m
                 float mod10 = std::fmod(std::abs(c.height), 10.0f);
                 if (mod10 < 0.55f) {
@@ -128,11 +142,16 @@ EditorResult BiomeNodeEditor::draw(const EditorTelemetry &t) {
         if (ImGui::SmallButton(open ? "Hide Graph [G]" : "Show Graph [G]"))
             open = !open;
         ImGui::SameLine();
+        if (ImGui::SmallButton("Palette [P]"))
+            showPalettePanel = !showPalettePanel;
+        ImGui::SameLine();
         if (ImGui::SmallButton("RT Options [F8]"))
             showRtPanel = !showRtPanel;
     }
     ImGui::End();
 
+    if (showPalettePanel)
+        drawPaletteWindow(res);
     if (showRtPanel)
         drawRtWindow(t, res);
 
@@ -148,18 +167,20 @@ EditorResult BiomeNodeEditor::draw(const EditorTelemetry &t) {
 
     if (ImGui::Begin("Biome Node Graph Editor", &open)) {
         // Toolbar row
-        const char *presets[4] = {
+        const char *presets[5] = {
             presetName(PresetId::AlpinePeaks),
             presetName(PresetId::RedrockMesas),
             presetName(PresetId::Archipelago),
             presetName(PresetId::EmeraldHighlands),
+            presetName(PresetId::Continents),
         };
         ImGui::SetNextItemWidth(165.0f);
-        if (ImGui::Combo("Preset", &activePreset_, presets, 4)) {
+        if (ImGui::Combo("Preset", &activePreset_, presets, 5)) {
             graph_ = makePreset(PresetId(activePreset_), graph_.seed);
             selectedNodeId_ = 0;
             res.graphChanged = true;
             res.immediateRebuild = true;
+            res.paletteChanged = true;
             statusMsg_ = std::string("Loaded preset: ") + presets[activePreset_];
         }
         ImGui::SameLine();
@@ -217,6 +238,7 @@ EditorResult BiomeNodeEditor::draw(const EditorTelemetry &t) {
                 selectedNodeId_ = 0;
                 res.graphChanged = true;
                 res.immediateRebuild = true;
+                res.paletteChanged = true;
                 statusMsg_ = std::string("Loaded: ") + filePathBuf_;
             } else {
                 statusMsg_ = "Load error: " + err;
@@ -393,6 +415,39 @@ void BiomeNodeEditor::drawCanvas(EditorResult &res) {
             std::snprintf(summary, sizeof(summary), "%d steps", n.params.steps);
         else if (n.kind == NodeKind::HeightMask)
             std::snprintf(summary, sizeof(summary), "%.0f..%.0fm", n.params.minVal, n.params.maxVal);
+        else if (n.kind == NodeKind::RiverCarve)
+            std::snprintf(summary, sizeof(summary), "w %.3f | d %.0fm", n.params.riverWidth, n.params.riverDepth);
+        else if (n.kind == NodeKind::ErosionDetail)
+            std::snprintf(summary, sizeof(summary), "str %.1f | oct %d", n.params.strength, n.params.octaves);
+        else if (n.kind == NodeKind::BiomeBlend4)
+            std::snprintf(summary, sizeof(summary), "sharp %.1f", n.params.sharpness);
+        else if (n.kind == NodeKind::ClimateMap)
+            std::snprintf(summary, sizeof(summary), "warp %.0fm", n.params.warpAmp);
+
+        if (n.kind == NodeKind::Curve && zoom_ >= 0.50f) {
+            ImVec2 cp0(L.p0.x + 12.0f * zoom_, L.p1.y - 34.0f * zoom_);
+            ImVec2 cp1(L.p1.x - 12.0f * zoom_, L.p1.y - 6.0f * zoom_);
+            dl->AddRectFilled(cp0, cp1, IM_COL32(18, 22, 30, 220), 3.0f);
+            dl->AddRect(cp0, cp1, IM_COL32(72, 84, 108, 180), 3.0f);
+            float vMin = n.params.curveV[0], vMax = n.params.curveV[0];
+            int cnt = std::clamp(n.params.curveCount, 2, NodeParams::kMaxCurvePoints);
+            for (int ci = 1; ci < cnt; ++ci) {
+                vMin = std::min(vMin, n.params.curveV[ci]);
+                vMax = std::max(vMax, n.params.curveV[ci]);
+            }
+            if (vMax - vMin < 0.25f) { vMin -= 0.15f; vMax += 0.15f; }
+            ImVec2 prev{};
+            for (int si = 0; si <= 20; ++si) {
+                float u = float(si) / 20.0f;
+                float xEval = n.params.minVal + (n.params.maxVal - n.params.minVal) * u;
+                float yVal = evalMonotonicCurve(n.params, xEval);
+                float yn = std::clamp((yVal - vMin) / (vMax - vMin), 0.0f, 1.0f);
+                ImVec2 pt(cp0.x + u * (cp1.x - cp0.x), cp1.y - yn * (cp1.y - cp0.y));
+                if (si > 0)
+                    dl->AddLine(prev, pt, IM_COL32(110, 210, 255, 240), 1.8f);
+                prev = pt;
+            }
+        }
 
         if (summary[0] && zoom_ >= 0.50f) {
             float sy = L.p1.y - 18.0f * zoom_;
@@ -649,6 +704,44 @@ void BiomeNodeEditor::drawInspector(EditorResult &res) {
     case NodeKind::MaterialBlend:
         ch |= ImGui::SliderFloat("Threshold", &p.value, 0.0f, 1.0f);
         break;
+    case NodeKind::ClimateMap:
+        ch |= ImGui::DragFloat("Temp Scale", &p.tempScale, 0.0001f, 0.0002f, 0.02f, "%.4f");
+        ch |= ImGui::DragFloat("Moist Scale", &p.moistScale, 0.0001f, 0.0002f, 0.02f, "%.4f");
+        ch |= ImGui::DragFloat("Cont Scale", &p.contScale, 0.0001f, 0.0002f, 0.02f, "%.4f");
+        ch |= ImGui::DragFloat("Warp Strength", &p.warpAmp, 2.0f, 0.0f, 250.0f, "%.1f m");
+        ch |= ImGui::InputInt("Seed Offset", &p.seedOffset);
+        break;
+    case NodeKind::BiomeBlend4: {
+        ch |= ImGui::SliderFloat("Sharpness", &p.sharpness, 0.5f, 30.0f);
+        static const char *kBNames[4] = {"Biome 0", "Biome 1", "Biome 2", "Biome 3"};
+        for (int i = 0; i < 4; ++i) {
+            ImGui::PushID(i);
+            ImGui::Text("%s Climate:", kBNames[i]);
+            ch |= ImGui::SliderFloat("Temp", &p.biomeTemp[i], 0.0f, 1.0f);
+            ch |= ImGui::SliderFloat("Moist", &p.biomeMoist[i], 0.0f, 1.0f);
+            ImGui::PopID();
+        }
+        break;
+    }
+    case NodeKind::RiverCarve:
+        ch |= ImGui::DragFloat("Scale", &p.scale, 0.0002f, 0.0003f, 0.03f, "%.4f");
+        ch |= ImGui::DragFloat("Warp Amp", &p.warpAmp, 2.0f, 0.0f, 200.0f, "%.1f m");
+        ch |= ImGui::SliderFloat("River Width", &p.riverWidth, 0.01f, 0.25f);
+        ch |= ImGui::DragFloat("River Depth", &p.riverDepth, 0.5f, 1.0f, 45.0f, "%.1f m");
+        ch |= ImGui::SliderFloat("Bank Smooth", &p.smoothness, 0.05f, 1.0f);
+        ch |= ImGui::InputInt("Seed Offset", &p.seedOffset);
+        break;
+    case NodeKind::ErosionDetail:
+        ch |= ImGui::DragFloat("Scale", &p.scale, 0.0005f, 0.001f, 0.08f, "%.4f");
+        ch |= ImGui::DragFloat("Strength", &p.strength, 0.25f, 0.0f, 40.0f, "%.1f m");
+        ch |= ImGui::SliderFloat("Ridge Sharp", &p.ridgeSharpness, 0.0f, 4.0f);
+        ch |= ImGui::SliderFloat("Talus Bias", &p.talusBias, 0.0f, 1.0f);
+        ch |= ImGui::SliderInt("Octaves", &p.octaves, 1, 8);
+        ch |= ImGui::InputInt("Seed Offset", &p.seedOffset);
+        break;
+    case NodeKind::Curve:
+        ch |= drawCurveWidget(p);
+        break;
     default:
         ImGui::TextDisabled("No editable parameters on this node.");
         break;
@@ -684,6 +777,214 @@ void BiomeNodeEditor::drawRtWindow(const EditorTelemetry &t, EditorResult &res) 
                 }
             }
         }
+    }
+    ImGui::End();
+}
+
+bool BiomeNodeEditor::drawCurveWidget(NodeParams &p) {
+    bool ch = false;
+    ch |= ImGui::DragFloat("In Min", &p.minVal, 0.05f, -100.0f, 100.0f);
+    ch |= ImGui::DragFloat("In Max", &p.maxVal, 0.05f, -100.0f, 100.0f);
+
+    if (ImGui::SmallButton("S-Curve")) {
+        p.curveCount = 4;
+        p.curveT = {0.0f, 0.33f, 0.66f, 1.0f, 1.0f, 1.0f};
+        p.curveV = {0.0f, 0.15f, 0.85f, 1.0f, 1.0f, 1.0f};
+        ch = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Shelf")) {
+        p.curveCount = 5;
+        p.curveT = {0.0f, 0.28f, 0.48f, 0.72f, 1.0f, 1.0f};
+        p.curveV = {0.10f, 0.22f, 0.68f, 1.05f, 1.35f, 1.35f};
+        ch = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Alpine")) {
+        p.curveCount = 4;
+        p.curveT = {0.0f, 0.40f, 0.75f, 1.0f, 1.0f, 1.0f};
+        p.curveV = {0.0f, 0.12f, 0.55f, 1.25f, 1.25f, 1.25f};
+        ch = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Terrace")) {
+        p.curveCount = 6;
+        p.curveT = {0.0f, 0.22f, 0.32f, 0.62f, 0.72f, 1.0f};
+        p.curveV = {0.0f, 0.08f, 0.48f, 0.52f, 0.92f, 1.0f};
+        ch = true;
+    }
+
+    int cnt = std::clamp(p.curveCount, 2, NodeParams::kMaxCurvePoints);
+    if (ImGui::SmallButton("+ Point") && cnt < NodeParams::kMaxCurvePoints) {
+        p.curveT[cnt] = 0.5f;
+        p.curveV[cnt] = evalMonotonicCurve(p, p.minVal + 0.5f * (p.maxVal - p.minVal));
+        p.curveCount = cnt + 1;
+        ch = true;
+        cnt = p.curveCount;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("- Point") && cnt > 2) {
+        p.curveCount = cnt - 1;
+        ch = true;
+        cnt = p.curveCount;
+    }
+
+    float vMin = 0.0f, vMax = 1.0f;
+    for (int i = 0; i < cnt; ++i) {
+        vMin = std::min(vMin, p.curveV[i]);
+        vMax = std::max(vMax, p.curveV[i]);
+    }
+    float pad = std::max(0.15f, (vMax - vMin) * 0.15f);
+    vMin -= pad;
+    vMax += pad;
+
+    const ImVec2 canvasSize(220.0f, 130.0f);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + canvasSize.x, p0.y + canvasSize.y);
+    ImGui::InvisibleButton("##CurveCanvas", canvasSize);
+    const bool hovered = ImGui::IsItemHovered();
+    const ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+
+    dl->AddRectFilled(p0, p1, IM_COL32(20, 24, 32, 245), 4.0f);
+    dl->AddRect(p0, p1, IM_COL32(82, 96, 122, 220), 4.0f);
+    for (int g = 1; g < 4; ++g) {
+        float gx = p0.x + canvasSize.x * (float(g) / 4.0f);
+        float gy = p0.y + canvasSize.y * (float(g) / 4.0f);
+        dl->AddLine(ImVec2(gx, p0.y), ImVec2(gx, p1.y), IM_COL32(48, 56, 72, 140));
+        dl->AddLine(ImVec2(p0.x, gy), ImVec2(p1.x, gy), IM_COL32(48, 56, 72, 140));
+    }
+
+    auto toScreen = [&](float t, float v) {
+        float sx = p0.x + std::clamp(t, 0.0f, 1.0f) * canvasSize.x;
+        float sy = p1.y - std::clamp((v - vMin) / (vMax - vMin), 0.0f, 1.0f) * canvasSize.y;
+        return ImVec2(sx, sy);
+    };
+
+    ImVec2 prev{};
+    for (int s = 0; s <= 48; ++s) {
+        float u = float(s) / 48.0f;
+        float xEval = p.minVal + (p.maxVal - p.minVal) * u;
+        float yVal = evalMonotonicCurve(p, xEval);
+        ImVec2 sp = toScreen(u, yVal);
+        if (s > 0)
+            dl->AddLine(prev, sp, IM_COL32(95, 205, 255, 255), 2.2f);
+        prev = sp;
+    }
+
+    if (!ImGui::IsMouseDown(0))
+        draggingCurvePt_ = -1;
+
+    for (int i = 0; i < cnt; ++i) {
+        ImVec2 sp = toScreen(p.curveT[i], p.curveV[i]);
+        bool ptHov = hovered && std::hypot(io.MousePos.x - sp.x, io.MousePos.y - sp.y) <= 9.0f;
+        if (ptHov && ImGui::IsMouseClicked(0))
+            draggingCurvePt_ = i;
+        if (draggingCurvePt_ == i && ImGui::IsMouseDown(0)) {
+            float nt = std::clamp((io.MousePos.x - p0.x) / canvasSize.x, 0.0f, 1.0f);
+            float nv = vMin + std::clamp((p1.y - io.MousePos.y) / canvasSize.y, 0.0f, 1.0f) * (vMax - vMin);
+            if (i == 0) nt = 0.0f;
+            if (i == cnt - 1) nt = 1.0f;
+            p.curveT[i] = nt;
+            p.curveV[i] = nv;
+            ch = true;
+        }
+        ImU32 col = (draggingCurvePt_ == i || ptHov) ? IM_COL32(255, 220, 90, 255) : IM_COL32(240, 245, 255, 240);
+        dl->AddCircleFilled(sp, (draggingCurvePt_ == i || ptHov) ? 6.0f : 4.8f, col);
+        dl->AddCircle(sp, 6.2f, IM_COL32(18, 22, 30, 255), 0, 1.5f);
+        if (ptHov || draggingCurvePt_ == i)
+            ImGui::SetTooltip("Pt %d: t=%.2f, v=%.2f", i, p.curveT[i], p.curveV[i]);
+    }
+
+    for (int i = 0; i < cnt; ++i) {
+        ImGui::PushID(i);
+        float pair[2] = {p.curveT[i], p.curveV[i]};
+        char lbl[24];
+        std::snprintf(lbl, sizeof(lbl), "Pt %d (t,v)", i);
+        if (ImGui::DragFloat2(lbl, pair, 0.01f, -2.0f, 4.0f, "%.2f")) {
+            p.curveT[i] = std::clamp(pair[0], 0.0f, 1.0f);
+            p.curveV[i] = pair[1];
+            ch = true;
+        }
+        ImGui::PopID();
+    }
+    return ch;
+}
+
+void BiomeNodeEditor::drawPaletteWindow(EditorResult &res) {
+    ImGui::SetNextWindowPos(ImVec2(14.0f, 52.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(430.0f, 520.0f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Voxel Material Palette Editor (P)", &showPalettePanel)) {
+        ImGui::TextWrapped("Live GPU palette: edits update the 32.5 km world on the very next frame with zero brick rebuild.");
+        if (ImGui::Button("Reset Defaults")) {
+            graph_.resetPalette();
+            res.paletteChanged = true;
+            minimapDirty_ = true;
+            statusMsg_ = "Palette reset to Vera defaults";
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled(graph_.useCustomPalette ? "[Custom Palette Active]" : "[Vera Default Palette]");
+        ImGui::Separator();
+
+        ImGui::BeginChild("PaletteScroll", ImVec2(0, 0), false);
+        const auto &metas = voxelMaterials();
+        for (uint32_t i = 0; i < VERA_VOXEL_PALETTE_SIZE; ++i) {
+            auto &m = graph_.palette[i];
+            ImGui::PushID(int(i));
+            float srgb[3] = {
+                linearToSrgb(m.base_color[0]),
+                linearToSrgb(m.base_color[1]),
+                linearToSrgb(m.base_color[2]),
+            };
+            char hdr[64];
+            std::snprintf(hdr, sizeof(hdr), "%02u: %s", i, metas[i].name);
+            bool edited = false;
+            ImGui::SetNextItemWidth(165.0f);
+            if (ImGui::ColorEdit3(hdr, srgb, ImGuiColorEditFlags_NoInputs)) {
+                m.base_color[0] = srgbToLinear(srgb[0]);
+                m.base_color[1] = srgbToLinear(srgb[1]);
+                m.base_color[2] = srgbToLinear(srgb[2]);
+                edited = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(76.0f);
+            edited |= ImGui::SliderFloat("R", &m.roughness, 0.02f, 1.0f, "%.2f");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(72.0f);
+            edited |= ImGui::SliderFloat("M", &m.metallic, 0.0f, 1.0f, "%.2f");
+
+            float emMax = std::max({m.emissive[0], m.emissive[1], m.emissive[2]});
+            float emCol[3] = {
+                emMax > 1e-4f ? linearToSrgb(m.emissive[0] / emMax) : 1.0f,
+                emMax > 1e-4f ? linearToSrgb(m.emissive[1] / emMax) : 1.0f,
+                emMax > 1e-4f ? linearToSrgb(m.emissive[2] / emMax) : 1.0f,
+            };
+            float emInt = emMax;
+            ImGui::SameLine();
+            if (ImGui::ColorEdit3("##EmCol", emCol, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) {
+                if (emInt < 0.1f) emInt = 1.0f;
+                m.emissive[0] = srgbToLinear(emCol[0]) * emInt;
+                m.emissive[1] = srgbToLinear(emCol[1]) * emInt;
+                m.emissive[2] = srgbToLinear(emCol[2]) * emInt;
+                edited = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(54.0f);
+            if (ImGui::DragFloat("##EmInt", &emInt, 0.1f, 0.0f, 12.0f, "E%.1f")) {
+                m.emissive[0] = srgbToLinear(emCol[0]) * emInt;
+                m.emissive[1] = srgbToLinear(emCol[1]) * emInt;
+                m.emissive[2] = srgbToLinear(emCol[2]) * emInt;
+                edited = true;
+            }
+
+            if (edited) {
+                graph_.useCustomPalette = true;
+                res.paletteChanged = true;
+                minimapDirty_ = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
     }
     ImGui::End();
 }

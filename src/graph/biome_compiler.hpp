@@ -8,21 +8,39 @@
 
 namespace engine::graph {
 
+struct CompiledCurveData {
+    int count = 4;
+    float inMin = 0.0f;
+    float inMax = 1.0f;
+    float t[NodeParams::kMaxCurvePoints]{};
+    float v[NodeParams::kMaxCurvePoints]{};
+    float h[NodeParams::kMaxCurvePoints]{};
+    float m[NodeParams::kMaxCurvePoints]{};
+};
+
+struct CompiledBiomeBlendData {
+    float temp[4]{0.18f, 0.48f, 0.84f, 0.56f};
+    float moist[4]{0.74f, 0.78f, 0.18f, 0.42f};
+    float sharpness = 6.5f;
+};
+
 struct CompiledOp {
     NodeKind kind = NodeKind::Constant;
-    uint16_t inReg[3]{0, 0, 0};
-    uint16_t outReg[3]{0, 0, 0};
+    uint16_t inReg[14]{};
+    uint16_t outReg[4]{};
     float p0 = 0.0f;
     float p1 = 0.0f;
     float p2 = 0.0f;
     float p3 = 0.0f;
+    float p4 = 0.0f;
     int32_t i0 = 0;
+    uint16_t extraIdx = 0;
     uint32_t seed = 0;
 };
 
 class CompiledBiomeGraph {
   public:
-    static constexpr uint16_t kMaxRegs = 256;
+    static constexpr uint16_t kMaxRegs = 512;
 
     uint64_t seed = 1337;
     uint64_t generation = 1;
@@ -42,6 +60,8 @@ class CompiledBiomeGraph {
     uint16_t regTreeDensity = 0;
 
     std::vector<float> constInit; // initial register values (defaults for unconnected pins)
+    std::vector<CompiledCurveData> curves;
+    std::vector<CompiledBiomeBlendData> blends;
     std::vector<CompiledOp> heightOps;
     std::vector<CompiledOp> columnOps;
     std::vector<CompiledOp> caveOps;

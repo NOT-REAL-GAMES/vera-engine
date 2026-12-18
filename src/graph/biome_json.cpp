@@ -185,7 +185,27 @@ std::string serializeBiomeGraphJson(const BiomeGraph &graph) {
            << ", \"warpAmp\": " << n.params.warpAmp
            << ", \"seedOffset\": " << n.params.seedOffset
            << ", \"materialId\": " << n.params.materialId
-           << "}\n";
+           << ", \"tempScale\": " << n.params.tempScale
+           << ", \"moistScale\": " << n.params.moistScale
+           << ", \"contScale\": " << n.params.contScale
+           << ", \"sharpness\": " << n.params.sharpness
+           << ", \"biomeTemp\": [" << n.params.biomeTemp[0] << ", " << n.params.biomeTemp[1]
+           << ", " << n.params.biomeTemp[2] << ", " << n.params.biomeTemp[3] << "]"
+           << ", \"biomeMoist\": [" << n.params.biomeMoist[0] << ", " << n.params.biomeMoist[1]
+           << ", " << n.params.biomeMoist[2] << ", " << n.params.biomeMoist[3] << "]"
+           << ", \"riverWidth\": " << n.params.riverWidth
+           << ", \"riverDepth\": " << n.params.riverDepth
+           << ", \"strength\": " << n.params.strength
+           << ", \"ridgeSharpness\": " << n.params.ridgeSharpness
+           << ", \"talusBias\": " << n.params.talusBias
+           << ", \"curveCount\": " << n.params.curveCount
+           << ", \"curveT\": [";
+        for (int ci = 0; ci < NodeParams::kMaxCurvePoints; ++ci)
+            os << (ci ? ", " : "") << n.params.curveT[ci];
+        os << "], \"curveV\": [";
+        for (int ci = 0; ci < NodeParams::kMaxCurvePoints; ++ci)
+            os << (ci ? ", " : "") << n.params.curveV[ci];
+        os << "]}\n";
         os << "    }" << (ni + 1 < graph.nodes.size() ? "," : "") << "\n";
     }
     os << "  ],\n";
@@ -209,7 +229,22 @@ std::string serializeBiomeGraphJson(const BiomeGraph &graph) {
            << ", \"toNode\": " << dn->id << ", \"toSlot\": " << dIdx << "}";
     }
     if (!firstLink) os << "\n";
-    os << "  ]\n";
+    os << "  ]";
+    if (graph.useCustomPalette) {
+        os << ",\n  \"useCustomPalette\": true,\n  \"palette\": [\n";
+        for (size_t pi = 0; pi < graph.palette.size(); ++pi) {
+            const auto &m = graph.palette[pi];
+            os << "    {\"base_color\": [" << m.base_color[0] << ", " << m.base_color[1] << ", " << m.base_color[2]
+               << "], \"roughness\": " << m.roughness
+               << ", \"emissive\": [" << m.emissive[0] << ", " << m.emissive[1] << ", " << m.emissive[2]
+               << "], \"metallic\": " << m.metallic
+               << ", \"flags\": " << m.flags << "}"
+               << (pi + 1 < graph.palette.size() ? "," : "") << "\n";
+        }
+        os << "  ]\n";
+    } else {
+        os << "\n";
+    }
     os << "}\n";
     return os.str();
 }
@@ -270,7 +305,51 @@ bool deserializeBiomeGraphJson(const std::string &json, BiomeGraph &outGraph, st
                 gi("seedOffset", n->params.seedOffset);
                 if (const auto *m = pr->get("materialId"))
                     n->params.materialId = uint16_t(m->asInt(0) % 24);
+                gf("tempScale", n->params.tempScale);
+                gf("moistScale", n->params.moistScale);
+                gf("contScale", n->params.contScale);
+                gf("sharpness", n->params.sharpness);
+                gf("riverWidth", n->params.riverWidth);
+                gf("riverDepth", n->params.riverDepth);
+                gf("strength", n->params.strength);
+                gf("ridgeSharpness", n->params.ridgeSharpness);
+                gf("talusBias", n->params.talusBias);
+                gi("curveCount", n->params.curveCount);
+                n->params.curveCount = std::clamp(n->params.curveCount, 2, NodeParams::kMaxCurvePoints);
+                auto readArr = [&](const char *k, float *dst, size_t maxN) {
+                    if (const auto *a = pr->get(k); a && a->type == JVal::Array) {
+                        for (size_t i = 0; i < std::min(maxN, a->arr.size()); ++i)
+                            dst[i] = a->arr[i].asFloat(dst[i]);
+                    }
+                };
+                readArr("biomeTemp", n->params.biomeTemp.data(), 4);
+                readArr("biomeMoist", n->params.biomeMoist.data(), 4);
+                readArr("curveT", n->params.curveT.data(), NodeParams::kMaxCurvePoints);
+                readArr("curveV", n->params.curveV.data(), NodeParams::kMaxCurvePoints);
             }
+        }
+    }
+
+    if (const auto *palArr = root.get("palette"); palArr && palArr->type == JVal::Array && !palArr->arr.empty()) {
+        g.useCustomPalette = root.get("useCustomPalette") ? root.get("useCustomPalette")->b : true;
+        const size_t n = std::min<size_t>(palArr->arr.size(), g.palette.size());
+        for (size_t i = 0; i < n; ++i) {
+            const auto &mv = palArr->arr[i];
+            if (mv.type != JVal::Object) continue;
+            auto &dst = g.palette[i];
+            if (const auto *bc = mv.get("base_color"); bc && bc->type == JVal::Array && bc->arr.size() >= 3) {
+                dst.base_color[0] = bc->arr[0].asFloat(dst.base_color[0]);
+                dst.base_color[1] = bc->arr[1].asFloat(dst.base_color[1]);
+                dst.base_color[2] = bc->arr[2].asFloat(dst.base_color[2]);
+            }
+            if (const auto *r = mv.get("roughness")) dst.roughness = r->asFloat(dst.roughness);
+            if (const auto *em = mv.get("emissive"); em && em->type == JVal::Array && em->arr.size() >= 3) {
+                dst.emissive[0] = em->arr[0].asFloat(dst.emissive[0]);
+                dst.emissive[1] = em->arr[1].asFloat(dst.emissive[1]);
+                dst.emissive[2] = em->arr[2].asFloat(dst.emissive[2]);
+            }
+            if (const auto *mt = mv.get("metallic")) dst.metallic = mt->asFloat(dst.metallic);
+            if (const auto *fl = mv.get("flags")) dst.flags = fl->asU32(dst.flags);
         }
     }
 
