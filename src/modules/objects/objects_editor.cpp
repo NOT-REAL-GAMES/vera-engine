@@ -42,7 +42,8 @@ void ObjectsModule::drawHierarchyNode(Entity e) {
 
     const std::string &name = world_.registry.get<Name>(e).value;
     const char *tag = world_.registry.all_of<PointLight>(e) ? "  [light]"
-                      : world_.registry.all_of<ActorBinding>(e) ? "  [mesh]" : "";
+                      : world_.registry.all_of<MeshModel>(e) ? "  [mesh]"
+                      : world_.registry.all_of<ActorBinding>(e) ? "  [part]" : "";
     const bool open = ImGui::TreeNodeEx(reinterpret_cast<void *>(uintptr_t(entt::to_integral(e))), flags, "%s%s",
                                         name.empty() ? "(unnamed)" : name.c_str(), tag);
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
@@ -62,6 +63,10 @@ void ObjectsModule::drawHierarchyNode(Entity e) {
         selected_ = e;
         if (ImGui::MenuItem("Add child object")) pending_ = {Pending::AddEmpty, e, kNoEntity};
         if (ImGui::MenuItem("Add child point light")) pending_ = {Pending::AddLight, e, kNoEntity};
+        if (ImGui::MenuItem("Add mesh...", nullptr, false, !world_.registry.all_of<MeshModel>(e))) {
+            meshTarget_ = e;
+            openMeshPopup_ = true;
+        }
         if (ImGui::MenuItem("Move to top level", nullptr, false, world_.valid(world_.parentOf(e))))
             pending_ = {Pending::Reparent, e, kNoEntity};
         ImGui::Separator();
@@ -130,12 +135,50 @@ void ObjectsModule::drawInspector(core::AppContext &ctx) {
         if (ImGui::SmallButton("Remove Point Light"))
             reg.remove<PointLight>(e);
     }
-    if (ActorBinding *actor = reg.try_get<ActorBinding>(e)) {
+    if (MeshModel *mesh = reg.try_get<MeshModel>(e)) {
         ImGui::SeparatorText("Mesh");
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(std::filesystem::path(mesh->asset).filename().string().c_str());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", resolveAsset(mesh->asset).string().c_str());
+        if (mesh->firstActor < 0) {
+            ImGui::TextDisabled("Not in the built scene yet.");
+        } else {
+            ImGui::TextDisabled("%d animated part(s), %d static mesh(es)", mesh->actorCount, mesh->staticTiles);
+            if (mesh->staticTiles > 0)
+                ImGui::TextDisabled("Animated parts follow this object at once. Static meshes move when the scene is rebuilt.");
+        }
+        if (!composedActive_)
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Another scene is open, so this mesh is not shown. Rebuild the scene to show it.");
+        ImGui::PopTextWrapPos();
+        ImGui::BeginDisabled(buildJob_.valid());
+        if (ImGui::SmallButton("Rebuild scene"))
+            wantRebuild_ = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Change...")) {
+            meshTarget_ = e;
+            openMeshPopup_ = true;
+        }
+        ImGui::SameLine();
+        const bool remove = ImGui::SmallButton("Remove Mesh");
+        ImGui::EndDisabled();
+        if (!buildLog_.empty() && ImGui::TreeNode("Scene build log")) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(buildLog_.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::TreePop();
+        }
+        if (remove)
+            removeMesh(e);
+    }
+    if (ActorBinding *actor = reg.try_get<ActorBinding>(e)) {
+        ImGui::SeparatorText("Mesh part");
         if (actor->actor < actorInfo_.size()) {
             const VeraActorInfo &info = actorInfo_[actor->actor];
-            ImGui::TextDisabled("Scene part %u: %s", actor->actor, info.name[0] ? info.name : "(unnamed)");
-            ImGui::TextDisabled("%u joints, %u morph targets, %u clips", info.joint_count, info.target_count, info.clip_count);
+            if (liveBindings_.contains(e))
+                ImGui::TextDisabled("Scene part %u: %s", actor->actor, info.name[0] ? info.name : "(unnamed)");
+            if (liveBindings_.contains(e))
+                ImGui::TextDisabled("%u joints, %u morph targets, %u clips", info.joint_count, info.target_count, info.clip_count);
         }
         ImGui::Checkbox("Visible", &actor->visible);
     }
@@ -144,6 +187,10 @@ void ObjectsModule::drawInspector(core::AppContext &ctx) {
     if (ImGui::BeginCombo("##add", "Add component")) {
         if (ImGui::Selectable("Point Light", false, reg.all_of<PointLight>(e) ? ImGuiSelectableFlags_Disabled : 0))
             reg.emplace<PointLight>(e);
+        if (ImGui::Selectable("Mesh", false, reg.all_of<MeshModel>(e) ? ImGuiSelectableFlags_Disabled : 0)) {
+            meshTarget_ = e;
+            openMeshPopup_ = true;
+        }
         ImGui::EndCombo();
     }
     (void)ctx;
@@ -206,6 +253,50 @@ void ObjectsModule::drawGizmo(core::AppContext &ctx) {
         selected_ = picked;
 }
 
+// Pick a model file for a Mesh component: one of the project's models, or any path.
+void ObjectsModule::drawMeshPopup(core::AppContext &ctx) {
+    if (openMeshPopup_) {
+        openMeshPopup_ = false;
+        modelFiles_ = project_ ? core::listModelSources(project_->assetsPath()) : std::vector<std::filesystem::path>{};
+        ImGui::OpenPopup("Add mesh");
+    }
+    ImGui::SetNextWindowSize(ImVec2(460.0f, 0.0f), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("Add mesh", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    std::filesystem::path chosen;
+    if (project_) {
+        ImGui::TextUnformatted("Models in the project");
+        if (modelFiles_.empty())
+            ImGui::TextDisabled("None yet. Import one in the Assets panel (F4), or give a path below.");
+        if (ImGui::BeginChild("models", ImVec2(440.0f, modelFiles_.empty() ? 1.0f : 150.0f), ImGuiChildFlags_Borders)) {
+            for (const std::filesystem::path &file : modelFiles_) {
+                const std::string label = file.lexically_relative(project_->assetsPath()).generic_string();
+                if (ImGui::Selectable(label.c_str()))
+                    chosen = file;
+            }
+        }
+        ImGui::EndChild();
+    }
+    ImGui::TextUnformatted("Model file");
+    ImGui::SetNextItemWidth(360.0f);
+    ImGui::InputTextWithHint("##mesh-path", ".glb, .gltf, .usd, .mtlx", meshPathBuf_, sizeof(meshPathBuf_));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(meshPathBuf_[0] == '\0');
+    if (ImGui::Button("Add"))
+        chosen = meshPathBuf_;
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("Adding a mesh rebuilds the scene, which restarts the renderer.");
+    if (!chosen.empty()) {
+        if (project_ && chosen.is_relative() && !std::filesystem::exists(chosen))
+            chosen = project_->projectDir / chosen;
+        if (addMesh(ctx, chosen, meshTarget_) != kNoEntity)
+            ImGui::CloseCurrentPopup();
+    }
+    if (ImGui::Button("Cancel"))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void ObjectsModule::drawEditor(core::AppContext &ctx) {
     // Gizmos project with the fly camera, so they only line up when it is the one rendering.
     if (!ctx.rendererCamera)
@@ -224,6 +315,11 @@ void ObjectsModule::drawEditor(core::AppContext &ctx) {
         if (ImGui::Button("+ Object")) pending_ = {Pending::AddEmpty, kNoEntity, kNoEntity};
         ImGui::SameLine();
         if (ImGui::Button("+ Point Light")) pending_ = {Pending::AddLight, kNoEntity, kNoEntity};
+        ImGui::SameLine();
+        if (ImGui::Button("+ Mesh")) {
+            meshTarget_ = kNoEntity;
+            openMeshPopup_ = true;
+        }
         ImGui::SameLine();
         ImGui::BeginDisabled(!world_.valid(selected_));
         if (ImGui::Button("Delete")) pending_ = {Pending::Delete, selected_, kNoEntity};
@@ -252,6 +348,17 @@ void ObjectsModule::drawEditor(core::AppContext &ctx) {
         if (ImGui::Button("Load")) loadFrom(pathBuf_, ctx);
         if (!status_.empty())
             ImGui::TextWrapped("%s", status_.c_str());
+        if (buildJob_.valid()) {
+            ImGui::TextColored(ImVec4(0.55f, 0.8f, 1.0f, 1.0f), "Building the scene...");
+        } else if (sceneStale_) {
+            // The mesh objects no longer match the scene the renderer has open.
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.1f, 1.0f));
+            if (ImGui::Button("Rebuild scene"))
+                wantRebuild_ = true;
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            ImGui::TextDisabled("Meshes changed since the scene was built.");
+        }
         if (ctx.rendererCamera)
             ImGui::TextDisabled("Gizmos are hidden while the scene's own camera is in use.");
         ImGui::Separator();
@@ -276,6 +383,8 @@ void ObjectsModule::drawEditor(core::AppContext &ctx) {
         ImGui::EndChild();
     }
     ImGui::End();
+
+    drawMeshPopup(ctx);
 
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - width - 14.0f, 392.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(width, 330.0f), ImGuiCond_FirstUseEver);

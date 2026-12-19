@@ -167,6 +167,8 @@ int Application::runHeadless() {
     cfg.temporal = o.temporal;
     setup.sceneOverride = sceneOverride_;
     for (Module *m : modules_)
+        m->chooseScene(o, project, setup);
+    for (Module *m : modules_)
         m->configure(o, project, setup);
 
     vera::Renderer renderer = makeRenderer(setup, !o.rtExplicit);
@@ -247,6 +249,8 @@ int Application::runInteractive() {
     }
     cfg.scale_percent = o.scalePercent;
     setup.sceneOverride = sceneOverride_;
+    for (Module *m : modules_)
+        m->chooseScene(o, project, setup);
     for (Module *m : modules_)
         m->configure(o, project, setup);
 

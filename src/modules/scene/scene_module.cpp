@@ -27,6 +27,10 @@ std::string SceneModule::windowSubtitle() const {
     return active_ ? std::filesystem::path(scenePath_).filename().string() : std::string();
 }
 
+void SceneModule::chooseScene(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &setup) {
+    setup.sceneFromCommandLine = setup.sceneFromCommandLine || !cliScenePath_.empty();
+}
+
 void SceneModule::configure(const core::AppOptions &, const core::ProjectConfig *project, core::RendererSetup &setup) {
     // A scene chosen in the editor or by an import, else --scene, else the project's
     // default_scene. This runs again each time the editor switches scenes.

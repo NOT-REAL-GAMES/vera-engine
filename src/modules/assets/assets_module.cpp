@@ -40,7 +40,7 @@ fs::path AssetsModule::destinationFor(const core::ProjectConfig *project, const 
     return fs::absolute(source, ec).parent_path();
 }
 
-void AssetsModule::configure(const core::AppOptions &, const core::ProjectConfig *project, core::RendererSetup &setup) {
+void AssetsModule::chooseScene(const core::AppOptions &, const core::ProjectConfig *project, core::RendererSetup &setup) {
     if (project && !startupSceneRead_)
         startupScene_ = project->defaultScene;
     startupSceneRead_ = true;
@@ -109,6 +109,22 @@ void AssetsModule::beginImport(core::AppContext &ctx, const std::string &sourceT
     status_ = "Importing " + jobName_ + "...";
     statusIsError_ = false;
     log_.clear();
+    // For the scene, a model stays a model file: the scene is built from every mesh
+    // object's model together. The project keeps a copy under its assets folder.
+    jobKeepsSource_ = afterImport_ == AfterImport::AddToScene && core::isModelSource(source);
+    if (jobKeepsSource_) {
+        if (!ctx.project) {
+            core::AssetImportResult r;
+            r.ok = true;
+            r.output = source;
+            r.log = "used in place (no project is open)";
+            job_ = std::async(std::launch::deferred, [r] { return r; });
+        } else {
+            const fs::path models = ctx.project->assetsPath() / "models";
+            job_ = std::async(std::launch::async, [source, models] { return core::keepModelSource(source, models); });
+        }
+        return;
+    }
     job_ = std::async(std::launch::async, [source, dest] { return core::importAsset(source, dest); });
 }
 
@@ -121,9 +137,14 @@ void AssetsModule::finishImport(core::AppContext &ctx) {
         statusIsError_ = true;
         return;
     }
-    status_ = "Imported " + jobName_ + " to " + r.output.string();
     statusIsError_ = false;
-    if (openAfterImport_)
+    if (jobKeepsSource_) {
+        status_ = "Added " + jobName_ + " to the scene. The scene is being rebuilt.";
+        ctx.addModelToScene(r.output.string());
+        return;
+    }
+    status_ = "Imported " + jobName_ + " to " + r.output.string();
+    if (afterImport_ != AfterImport::Nothing)
         ctx.requestScene(r.output.string());
 }
 
@@ -135,7 +156,7 @@ void AssetsModule::update(core::AppContext &ctx) {
             browsePending_ = false;
         }
     }
-    if (job_.valid() && job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    if (job_.valid() && job_.wait_for(std::chrono::seconds(0)) != std::future_status::timeout)
         finishImport(ctx);
     if (showPanel_)
         drawPanel(ctx);
@@ -169,13 +190,23 @@ void AssetsModule::drawPanel(core::AppContext &ctx) {
     if (ImGui::Button("Import"))
         beginImport(ctx, pathBuf_);
     ImGui::EndDisabled();
-    ImGui::Checkbox("Open after import", &openAfterImport_);
+    ImGui::TextUnformatted("Then:");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Add to scene", afterImport_ == AfterImport::AddToScene)) afterImport_ = AfterImport::AddToScene;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Make an object with a Mesh component for the model, next to what is already in the scene.");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Open alone", afterImport_ == AfterImport::OpenAlone)) afterImport_ = AfterImport::OpenAlone;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Convert it to a pack and open that as the whole scene.");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Just import", afterImport_ == AfterImport::Nothing)) afterImport_ = AfterImport::Nothing;
     ImGui::PushTextWrapPos(0.0f);
     if (project)
         ImGui::TextDisabled("Imports are stored in the project: %s", project->assetsPath().string().c_str());
     else
-        ImGui::TextDisabled("No project is open, so the pack is written next to the source file. "
-                            "Start with --project to keep assets in the project.");
+        ImGui::TextDisabled("No project is open, so models are used where they are and packs are written next "
+                            "to the source file. Start with --project to keep assets in the project.");
     ImGui::TextDisabled("You can also drop a file on the window.");
     if (!status_.empty()) {
         if (statusIsError_)
@@ -205,6 +236,7 @@ void AssetsModule::drawPanel(core::AppContext &ctx) {
         ImGui::SeparatorText("Project assets");
         if (packsDirty_) {
             packs_ = core::listScenePacks(project->assetsPath());
+            models_ = core::listModelSources(project->assetsPath());
             packsDirty_ = false;
         }
         if (ImGui::SmallButton("Refresh"))
@@ -223,8 +255,17 @@ void AssetsModule::drawPanel(core::AppContext &ctx) {
                 }
             }
         }
-        if (packs_.empty())
-            ImGui::TextDisabled("No packs in the assets folder yet.");
+        // Model files: each can be added to the scene any number of times.
+        for (size_t i = 0; i < models_.size(); ++i) {
+            ImGui::PushID(int(10000 + i));
+            if (ImGui::SmallButton("Add to scene"))
+                ctx.addModelToScene(models_[i].string());
+            ImGui::SameLine();
+            ImGui::TextUnformatted(models_[i].lexically_relative(project->assetsPath()).generic_string().c_str());
+            ImGui::PopID();
+        }
+        if (packs_.empty() && models_.empty())
+            ImGui::TextDisabled("No models or packs in the assets folder yet.");
         const fs::path startupPath = startupScene_.empty() ? fs::path{} : project->projectDir / startupScene_;
         for (size_t i = 0; i < packs_.size(); ++i) {
             const fs::path &pack = packs_[i];

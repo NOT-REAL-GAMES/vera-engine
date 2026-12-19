@@ -16,6 +16,7 @@ class SceneModule final : public core::Module {
     bool parseArg(core::ArgCursor &) override;
     std::string helpText() const override;
     std::string windowSubtitle() const override;
+    void chooseScene(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &) override;
     void configure(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &) override;
     void start(core::AppContext &) override;
     void onEvent(const SDL_Event &, core::AppContext &) override;

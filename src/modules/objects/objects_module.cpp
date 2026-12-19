@@ -1,8 +1,14 @@
 #include "modules/objects/objects_module.hpp"
 #include "core/imgui_overlay.hpp"
+#include "core/json.hpp"
 
+#include <charconv>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace engine::objects {
@@ -18,6 +24,33 @@ std::array<float, 16> toRowMajor(const glm::dmat4 &m) {
 }
 
 constexpr std::array<float, 16> kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+namespace fs = std::filesystem;
+
+std::array<double, 16> toRowMajorDouble(const glm::dmat4 &m) {
+    std::array<double, 16> out{};
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            out[size_t(r * 4 + c)] = m[c][r];
+    return out;
+}
+
+// Identifies a model file and its contents well enough to notice an edit.
+std::string assetKeyFor(const fs::path &file) {
+    std::error_code ec;
+    const fs::path canon = fs::weakly_canonical(file, ec);
+    const auto size = fs::file_size(file, ec);
+    const auto time = fs::last_write_time(file, ec);
+    return (ec ? file : canon).generic_string() + "|" + std::to_string(ec ? 0 : size) + "|" +
+           std::to_string(ec ? 0 : time.time_since_epoch().count());
+}
+
+bool sameMatrix(const std::array<double, 16> &a, const std::array<double, 16> &b) {
+    for (size_t i = 0; i < 16; ++i)
+        if (std::abs(a[i] - b[i]) > 1e-6)
+            return false;
+    return true;
+}
 
 } // namespace
 
@@ -37,31 +70,81 @@ std::string ObjectsModule::helpText() const {
            "  --no-point-lights            Never enable point lights (saves a little frame time with ray tracing)\n";
 }
 
-void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConfig *project, core::RendererSetup &setup) {
-    // --objects, else the project's <worlds_dir>/objects.json.
-    std::filesystem::path file;
+// --objects, else the project's <worlds_dir>/objects.json. Loaded once: when the editor
+// switches scenes the objects in memory (with any unsaved edits) carry over.
+void ObjectsModule::loadStartupFile(const core::AppOptions &o, const core::ProjectConfig *project) {
+    if (loadedAtStartup_)
+        return;
+    loadedAtStartup_ = true;
+    fs::path file;
     if (!fileArg_.empty()) {
         file = fileArg_;
-        if (project && file.is_relative() && !std::filesystem::exists(file))
+        if (project && file.is_relative() && !fs::exists(file))
             file = project->projectDir / file;
-        if (o.headless && !std::filesystem::exists(file))
+        if (o.headless && !fs::exists(file))
             throw std::runtime_error("--objects: file not found '" + file.string() + "'");
     } else if (project) {
         file = project->worldsPath() / "objects.json";
     }
-    if (!file.empty() && !loadedAtStartup_)
+    if (!file.empty())
         std::snprintf(pathBuf_, sizeof(pathBuf_), "%s", file.string().c_str());
-    // Load once. When the editor switches scenes this runs again, and the objects in
-    // memory (with any unsaved edits) carry over.
-    if (!loadedAtStartup_ && !file.empty() && std::filesystem::exists(file)) {
+    if (!file.empty() && fs::exists(file)) {
         std::string err;
         if (!world_.load(file, &err))
             throw std::runtime_error("objects: " + err);
         std::printf("vera-engine: loaded %zu game objects from %s\n", world_.registry.storage<Name>().size(),
                     file.string().c_str());
     }
+}
 
-    loadedAtStartup_ = true;
+// Objects with a Mesh component make up the scene: build one pack from their models
+// and have the renderer open it. An explicit --scene, or a scene chosen in the editor,
+// wins, and so does a headless render of a voxel world.
+void ObjectsModule::chooseScene(const core::AppOptions &o, const core::ProjectConfig *project, core::RendererSetup &setup) {
+    project_ = project;
+    loadStartupFile(o, project);
+    if (composedPath_.empty()) {
+        std::error_code ec;
+        composedPath_ = project ? project->worldsPath() / "scene.vera"
+                                : fs::temp_directory_path(ec) / "vera-engine" / "scene.vera";
+    }
+    const std::vector<Entity> meshes = meshEntities();
+    if (meshes.empty() || setup.sceneOverride || setup.sceneFromCommandLine)
+        return;
+    if (o.headless && o.headlessTarget != "scene")
+        return;
+    // Reuse the pack from an earlier session when it still matches the objects.
+    std::error_code ec;
+    if (built_.empty())
+        readManifest();
+    if (!matchesBuilt() || !fs::is_regular_file(composedPath_, ec)) {
+        std::printf("vera-engine: building the scene from %zu mesh object(s)...\n", meshes.size());
+        std::fflush(stdout);
+        const std::vector<core::ComposeModel> models = composeModels(meshes);
+        const core::ComposeResult r = core::composeScene(models, composedPath_);
+        if (!r.ok) {
+            std::fprintf(stderr, "vera-engine: could not build the scene from the mesh objects:\n%s\n", r.log.c_str());
+            buildLog_ = r.log;
+            status_ = "The scene could not be built from the mesh objects. See the log in the Inspector.";
+            return;
+        }
+        applyBuild(meshes, models, r);
+    } else {
+        // Same pack as before: line the objects up with where its models are.
+        core::ComposeResult r;
+        r.ok = true;
+        std::vector<core::ComposeModel> models = composeModels(meshes);
+        for (size_t i = 0; i < built_.size(); ++i) {
+            r.models.push_back({built_[i].staticTiles, built_[i].actors, built_[i].firstActor});
+            models[i].matrix = built_[i].matrix;
+        }
+        applyBuild(meshes, models, r);
+    }
+    setup.sceneOverride = composedPath_.string();
+}
+
+void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConfig *project, core::RendererSetup &setup) {
+    loadStartupFile(o, project);
     VeraConfig &cfg = setup.config;
     const bool rayTraced = cfg.scene != nullptr && (cfg.flags & VERA_ENABLE_RT) != 0;
     const bool hasLights = !world_.registry.view<PointLight>().empty();
@@ -106,6 +189,12 @@ void ObjectsModule::start(core::AppContext &ctx) {
         actorInfo_[i] = ctx.renderer.actorInfo(i);
     sentActorMatrix_.assign(actorCount_, kIdentity);
     sentActorVisible_.assign(actorCount_, 1);
+    {
+        std::error_code ec;
+        composedActive_ = !ctx.sceneSpec.empty() && !composedPath_.empty() &&
+                          fs::equivalent(ctx.sceneSpec, composedPath_, ec);
+    }
+    staleCheckedAt_ = -1.0;
     adoptSceneActors(ctx);
 
     lightsAvailable_ = (ctx.rendererFlags & VERA_POINT_LIGHTS) != 0;
@@ -113,41 +202,310 @@ void ObjectsModule::start(core::AppContext &ctx) {
         lightsBlockedReason_ = "This scene cannot be lit by point lights with the current render settings.";
 }
 
-// Make sure every actor of the renderer's scene is driven by exactly one object, and
-// drop bindings that point at actors this scene does not have.
+// Mesh objects in hierarchy order, which is also the order they are saved and loaded in.
+std::vector<Entity> ObjectsModule::meshEntities() const {
+    std::vector<Entity> out;
+    auto visit = [&](auto &&self, Entity e) -> void {
+        if (world_.registry.all_of<MeshModel>(e))
+            out.push_back(e);
+        for (Entity c : world_.childrenOf(e))
+            self(self, c);
+    };
+    for (Entity r : world_.roots())
+        visit(visit, r);
+    return out;
+}
+
+// The nearest object at or above e that has a Mesh component.
+Entity ObjectsModule::meshOwner(Entity e) const {
+    for (Entity p = e; world_.valid(p); p = world_.parentOf(p))
+        if (world_.registry.all_of<MeshModel>(p))
+            return p;
+    return kNoEntity;
+}
+
+fs::path ObjectsModule::resolveAsset(const std::string &asset) const {
+    const fs::path p = asset;
+    if (p.is_absolute() || !project_)
+        return p;
+    return project_->projectDir / p;
+}
+
+// Project-relative when the file is inside the project, so the project can be moved.
+std::string ObjectsModule::storedAssetPath(const fs::path &file) const {
+    std::error_code ec;
+    const fs::path abs = fs::weakly_canonical(fs::absolute(file, ec), ec);
+    if (project_) {
+        const fs::path rel = abs.lexically_relative(fs::weakly_canonical(project_->projectDir, ec));
+        if (!rel.empty() && rel.native()[0] != '.')
+            return rel.generic_string();
+    }
+    return abs.generic_string();
+}
+
+std::vector<core::ComposeModel> ObjectsModule::composeModels(const std::vector<Entity> &meshes) const {
+    std::vector<core::ComposeModel> out;
+    for (Entity e : meshes)
+        out.push_back({resolveAsset(world_.registry.get<MeshModel>(e).asset), toRowMajorDouble(world_.worldMatrix(e))});
+    return out;
+}
+
+// True when the pack on disk was built from the same models as the Mesh objects now.
+// A model with static meshes must also stand where it stood, because those are baked.
+bool ObjectsModule::matchesBuilt() const {
+    const std::vector<Entity> meshes = meshEntities();
+    if (meshes.size() != built_.size())
+        return false;
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        const MeshModel &m = world_.registry.get<MeshModel>(meshes[i]);
+        if (assetKeyFor(resolveAsset(m.asset)) != built_[i].assetKey)
+            return false;
+        if (built_[i].staticTiles > 0 && !sameMatrix(toRowMajorDouble(world_.worldMatrix(meshes[i])), built_[i].matrix))
+            return false;
+    }
+    return true;
+}
+
+// Record a finished build: where each model's actors are, and move the part objects'
+// bindings from the old actor numbers to the new ones.
+void ObjectsModule::applyBuild(const std::vector<Entity> &meshes, const std::vector<core::ComposeModel> &models,
+                               const core::ComposeResult &result) {
+    built_.clear();
+    // Collect first: bindings are edited below.
+    std::vector<std::pair<Entity, Entity>> parts; // (part, owner)
+    for (auto [e, binding] : world_.registry.view<ActorBinding>().each()) {
+        const Entity owner = meshOwner(e);
+        if (owner != kNoEntity)
+            parts.emplace_back(e, owner);
+    }
+    for (size_t i = 0; i < meshes.size() && i < result.models.size(); ++i) {
+        const core::ComposedModel &now = result.models[i];
+        built_.push_back({assetKeyFor(models[i].source), models[i].matrix, now.staticTiles, now.actors, now.firstActor});
+        if (!world_.valid(meshes[i]) || !world_.registry.all_of<MeshModel>(meshes[i]))
+            continue;
+        MeshModel &m = world_.registry.get<MeshModel>(meshes[i]);
+        for (auto [part, owner] : parts) {
+            if (owner != meshes[i] || !world_.valid(part))
+                continue;
+            ActorBinding &binding = world_.registry.get<ActorBinding>(part);
+            const int local = m.firstActor >= 0 ? int(binding.actor) - m.firstActor : -1;
+            if (local >= 0 && local < m.actorCount && local < now.actors) {
+                binding.actor = uint32_t(now.firstActor + local);
+            } else if (world_.childrenOf(part).empty()) {
+                world_.destroy(part); // a part the model no longer has
+            } else {
+                world_.registry.remove<ActorBinding>(part);
+            }
+        }
+        m.firstActor = now.firstActor;
+        m.actorCount = now.actors;
+        m.staticTiles = now.staticTiles;
+    }
+    writeManifest();
+}
+
+// The manifest next to the composed pack says what it was built from, so the next
+// session can reuse it instead of converting every model again.
+void ObjectsModule::writeManifest() const {
+    std::ostringstream os;
+    os << "{\"models\": [";
+    for (size_t i = 0; i < built_.size(); ++i) {
+        const BuiltModel &b = built_[i];
+        os << (i ? ",\n  " : "\n  ") << "{\"key\": " << core::json::quote(b.assetKey) << ", \"static_tiles\": "
+           << b.staticTiles << ", \"actors\": " << b.actors << ", \"first_actor\": " << b.firstActor << ", \"matrix\": [";
+        for (size_t k = 0; k < 16; ++k) {
+            char buf[40];
+            const auto res = std::to_chars(buf, buf + sizeof(buf), b.matrix[k]);
+            os << (k ? ", " : "") << std::string(buf, res.ptr);
+        }
+        os << "]}";
+    }
+    os << "\n]}\n";
+    std::ofstream ofs(composedPath_.string() + ".json", std::ios::binary);
+    ofs << os.str();
+}
+
+bool ObjectsModule::readManifest() {
+    built_.clear();
+    std::ifstream ifs(composedPath_.string() + ".json", std::ios::binary);
+    if (!ifs)
+        return false;
+    std::stringstream ss;
+    ss << ifs.rdbuf();
+    core::json::Value doc;
+    std::string err;
+    const core::json::Value *models = core::json::parse(ss.str(), doc, &err) ? doc.get("models") : nullptr;
+    if (!models || models->type != core::json::Value::Array)
+        return false;
+    for (const core::json::Value &m : models->arr) {
+        const core::json::Value *key = m.get("key");
+        const core::json::Value *matrix = m.get("matrix");
+        if (!key || key->type != core::json::Value::String || !matrix || matrix->type != core::json::Value::Array ||
+            matrix->arr.size() != 16) {
+            built_.clear();
+            return false;
+        }
+        BuiltModel b;
+        b.assetKey = key->str;
+        for (size_t k = 0; k < 16; ++k)
+            b.matrix[k] = matrix->arr[k].num;
+        auto num = [&](const char *name) {
+            const core::json::Value *v = m.get(name);
+            return v && v->type == core::json::Value::Number ? int(v->num) : 0;
+        };
+        b.staticTiles = num("static_tiles");
+        b.actors = num("actors");
+        b.firstActor = num("first_actor");
+        built_.push_back(std::move(b));
+    }
+    return true;
+}
+
+// Build the scene pack again in the background. finishBuild reopens the scene.
+void ObjectsModule::startBuild() {
+    wantRebuild_ = false;
+    buildEntities_ = meshEntities();
+    buildModels_ = composeModels(buildEntities_);
+    buildLog_.clear();
+    if (buildEntities_.empty())
+        return;
+    status_ = "Building the scene from " + std::to_string(buildEntities_.size()) + " mesh object(s)...";
+    buildJob_ = std::async(std::launch::async, [models = buildModels_, out = composedPath_] {
+        return core::composeScene(models, out);
+    });
+}
+
+void ObjectsModule::finishBuild(core::AppContext &ctx) {
+    const core::ComposeResult r = buildJob_.get();
+    buildLog_ = r.log;
+    if (!r.ok) {
+        status_ = "The scene could not be built. See the log in the Inspector of a mesh object.";
+        return;
+    }
+    applyBuild(buildEntities_, buildModels_, r);
+    status_ = "Scene built.";
+    // The renderer loads one scene, so it starts again on the new pack.
+    ctx.requestScene(composedPath_.string());
+}
+
+// Give target a Mesh component for modelFile, or make a new object for it.
+Entity ObjectsModule::addMesh(core::AppContext &ctx, const fs::path &modelFile, Entity target) {
+    if (!core::isModelSource(modelFile)) {
+        status_ = "'" + modelFile.filename().string() + "' is not a model file (.gltf, .glb, .usd, .usda, .usdc, .usdz, .mtlx).";
+        return kNoEntity;
+    }
+    std::error_code ec;
+    if (!fs::is_regular_file(modelFile, ec)) {
+        status_ = "Model file not found: " + modelFile.string();
+        return kNoEntity;
+    }
+    Entity e = target;
+    if (!world_.valid(e)) {
+        e = world_.create(modelFile.stem().string());
+        // In front of the camera, on the ground plane the camera is looking across.
+        glm::dvec3 p = ctx.camera.position + ctx.camera.forward() * 5.0;
+        p.y = std::min(p.y, ctx.camera.position.y - 1.0);
+        glm::dmat4 m(1.0);
+        m[3] = glm::dvec4(p, 1.0);
+        world_.setWorldMatrix(e, m);
+    } else if (world_.registry.all_of<MeshModel>(e)) {
+        removeMesh(e);
+    }
+    world_.registry.emplace<MeshModel>(e, MeshModel{storedAssetPath(modelFile), -1, 0, -1});
+    selected_ = e;
+    wantRebuild_ = true;
+    return e;
+}
+
+// Take the Mesh component off e, with the part objects that came from it.
+void ObjectsModule::removeMesh(Entity e) {
+    if (!world_.valid(e) || !world_.registry.all_of<MeshModel>(e))
+        return;
+    std::vector<Entity> parts;
+    for (auto [part, binding] : world_.registry.view<ActorBinding>().each())
+        if (part != e && meshOwner(part) == e)
+            parts.push_back(part);
+    for (Entity part : parts) {
+        if (!world_.valid(part))
+            continue;
+        liveBindings_.erase(part);
+        if (world_.childrenOf(part).empty())
+            world_.destroy(part);
+        else
+            world_.registry.remove<ActorBinding>(part);
+    }
+    world_.registry.remove<MeshModel>(e);
+    wantRebuild_ = true;
+}
+
+// Make sure every actor of the renderer's scene is driven by exactly one object.
+// With the composed scene open, each Mesh object gets a child per actor of its model.
+// With any other scene open, the actors are grouped under one object as before, and
+// the Mesh objects' parts are left alone until their scene is open again.
 void ObjectsModule::adoptSceneActors(core::AppContext &ctx) {
+    liveBindings_.clear();
     std::vector<uint8_t> bound(actorCount_, 0);
     std::vector<Entity> stale;
     for (auto [e, binding] : world_.registry.view<ActorBinding>().each()) {
-        if (binding.actor >= actorCount_ || bound[binding.actor])
-            stale.push_back(e);
-        else
+        const Entity owner = meshOwner(e);
+        if ((owner != kNoEntity) != composedActive_)
+            continue; // belongs to a scene that is not open
+        bool ok = binding.actor < actorCount_ && !bound[binding.actor];
+        if (ok && composedActive_) {
+            const MeshModel &m = world_.registry.get<MeshModel>(owner);
+            ok = m.firstActor >= 0 && int(binding.actor) >= m.firstActor && int(binding.actor) < m.firstActor + m.actorCount;
+        }
+        if (ok) {
             bound[binding.actor] = 1;
+            liveBindings_.insert(e);
+        } else {
+            stale.push_back(e);
+        }
     }
     for (Entity e : stale)
         world_.registry.remove<ActorBinding>(e);
 
+    auto adopt = [&](uint32_t actor, Entity parent) {
+        const char *actorName = actorInfo_[actor].name;
+        const Entity e = world_.create(actorName[0] ? actorName : ("Part " + std::to_string(actor)).c_str(), parent);
+        world_.registry.emplace<ActorBinding>(e, actor, true);
+        liveBindings_.insert(e);
+        bound[actor] = 1;
+    };
+    if (composedActive_) {
+        for (Entity owner : meshEntities()) {
+            const MeshModel m = world_.registry.get<MeshModel>(owner); // copy: create() may move storage
+            for (int k = 0; k < m.actorCount; ++k) {
+                const int actor = m.firstActor + k;
+                if (m.firstActor >= 0 && uint32_t(actor) < actorCount_ && !bound[size_t(actor)])
+                    adopt(uint32_t(actor), owner);
+            }
+        }
+        return;
+    }
     Entity group = kNoEntity;
     for (uint32_t i = 0; i < actorCount_; ++i) {
         if (bound[i])
             continue;
         if (group == kNoEntity)
             group = world_.create(ctx.label);
-        const char *actorName = actorInfo_[i].name;
-        const Entity e = world_.create(actorName[0] ? actorName : ("Actor " + std::to_string(i)).c_str(), group);
-        world_.registry.emplace<ActorBinding>(e, i, true);
+        adopt(i, group);
     }
 }
 
-bool ObjectsModule::subtreeHasActor(Entity e) const {
+// An object can be deleted unless that would delete a part of the loaded scene on its
+// own. Deleting a whole Mesh object, parts included, is fine.
+bool ObjectsModule::canDelete(Entity e) const {
     if (!world_.valid(e))
         return false;
-    if (world_.registry.all_of<ActorBinding>(e))
+    if (world_.registry.all_of<MeshModel>(e))
         return true;
+    if (world_.registry.all_of<ActorBinding>(e))
+        return false;
     for (Entity c : world_.childrenOf(e))
-        if (subtreeHasActor(c))
-            return true;
-    return false;
+        if (!canDelete(c))
+            return false;
+    return true;
 }
 
 void ObjectsModule::applyPending(core::AppContext &ctx) {
@@ -172,13 +530,21 @@ void ObjectsModule::applyPending(core::AppContext &ctx) {
     case Pending::Delete:
         if (!world_.valid(p.a))
             break;
-        if (subtreeHasActor(p.a)) {
-            status_ = "Mesh parts of the loaded scene cannot be deleted. Untick Visible to hide them.";
+        if (!canDelete(p.a)) {
+            status_ = "Parts of a mesh cannot be deleted on their own. Untick Visible to hide one, or delete the mesh object.";
             break;
         }
         if (world_.isDescendantOf(selected_, p.a))
             selected_ = kNoEntity;
-        world_.destroy(p.a);
+        {
+            // Deleting mesh objects changes what the scene is built from.
+            bool hadMesh = false;
+            for (Entity m : meshEntities())
+                hadMesh = hadMesh || world_.isDescendantOf(m, p.a);
+            world_.destroy(p.a);
+            std::erase_if(liveBindings_, [&](Entity e) { return !world_.valid(e); });
+            wantRebuild_ = wantRebuild_ || hadMesh;
+        }
         break;
     case Pending::Reparent:
         if (!world_.setParent(p.a, p.b))
@@ -190,9 +556,11 @@ void ObjectsModule::applyPending(core::AppContext &ctx) {
 void ObjectsModule::syncToRenderer(core::AppContext &ctx) {
     world_.updateWorldTransforms();
 
+    std::vector<uint8_t> driven(actorCount_, 0);
     for (auto [e, binding, wt] : world_.registry.view<ActorBinding, WorldTransform>().each()) {
-        if (binding.actor >= actorCount_)
+        if (binding.actor >= actorCount_ || !liveBindings_.contains(e))
             continue;
+        driven[binding.actor] = 1;
         const std::array<float, 16> m = toRowMajor(wt.matrix);
         if (m != sentActorMatrix_[binding.actor]) {
             ctx.renderer.setActorTransform(binding.actor, m);
@@ -201,6 +569,17 @@ void ObjectsModule::syncToRenderer(core::AppContext &ctx) {
         if (uint8_t(binding.visible) != sentActorVisible_[binding.actor]) {
             ctx.renderer.setActorVisible(binding.actor, binding.visible);
             sentActorVisible_[binding.actor] = uint8_t(binding.visible);
+        }
+    }
+
+    // Actors nothing drives any more (their mesh object was deleted) stay in the pack
+    // until the scene is rebuilt, so hide them.
+    if (composedActive_) {
+        for (uint32_t i = 0; i < actorCount_; ++i) {
+            if (!driven[i] && sentActorVisible_[i]) {
+                ctx.renderer.setActorVisible(i, false);
+                sentActorVisible_[i] = 0;
+            }
         }
     }
 
@@ -253,6 +632,8 @@ bool ObjectsModule::loadFrom(const std::filesystem::path &file, core::AppContext
     selected_ = kNoEntity;
     nameBufEntity_ = eulerEntity_ = kNoEntity;
     adoptSceneActors(ctx);
+    // Other mesh objects than the open scene was built from: build it again.
+    wantRebuild_ = !meshEntities().empty() && !(composedActive_ && matchesBuilt());
     status_ = "Loaded " + file.filename().string();
     return true;
 }
@@ -273,10 +654,40 @@ void ObjectsModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
 }
 
 void ObjectsModule::update(core::AppContext &ctx) {
+    // Models other modules asked to have in the scene (the Assets panel).
+    for (const std::string &file : ctx.pendingModels)
+        addMesh(ctx, file, kNoEntity);
+    ctx.pendingModels.clear();
+
     if (!world_.valid(selected_))
         selected_ = kNoEntity;
     drawEditor(ctx);
     applyPending(ctx);
+
+    if (buildJob_.valid()) {
+        if (buildJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+            finishBuild(ctx);
+    } else if (wantRebuild_) {
+        if (!meshEntities().empty()) {
+            startBuild();
+        } else {
+            // The last mesh is gone: nothing to build, so leave the composed scene.
+            wantRebuild_ = false;
+            built_.clear();
+            if (composedActive_)
+                ctx.requestScene({});
+        }
+    }
+    if (ctx.seconds - staleCheckedAt_ > 0.5 || ctx.seconds < staleCheckedAt_) {
+        sceneStale_ = !meshEntities().empty() && !(composedActive_ && matchesBuilt());
+        staleCheckedAt_ = ctx.seconds;
+    }
+}
+
+void ObjectsModule::stop(core::AppContext &) {
+    // Let a running build finish, so its files are not left half written.
+    if (buildJob_.valid())
+        buildJob_.wait();
 }
 
 void ObjectsModule::prepareFrame(core::AppContext &ctx, VeraFrame &) { syncToRenderer(ctx); }
