@@ -1,0 +1,125 @@
+#pragma once
+#include "core/fly_camera.hpp"
+#include "core/project_config.hpp"
+#include <SDL3/SDL.h>
+#include <glm/glm.hpp>
+#include <vera/vera.hpp>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+namespace engine::core {
+
+class ImGuiOverlay;
+
+// Options every application built on the engine understands. Modules add their own
+// flags through Module::parseArg.
+struct AppOptions {
+    uint32_t width = 1600;
+    uint32_t height = 900;
+    uint32_t gpu = 0;
+    uint64_t seed = 1337;
+    uint32_t rt = 0;
+    bool sparseRt = false;
+    uint32_t scalePercent = 100;
+    uint32_t temporal = 0;
+    std::string projectDir;
+    uint64_t maxFrames = 0; // interactive mode: quit cleanly after this many frames (0 = run until closed)
+    // Headless single-frame render
+    bool headless = false;
+    std::string headlessTarget; // what to render; interpreted by modules
+    std::string headlessOut;
+    bool hasCustomEye = false;
+    double eye[3]{0.0, 52.0, 120.0};
+    double target[3]{0.0, 18.0, -120.0};
+};
+
+// Command-line cursor handed to modules. A module that recognises args[index]
+// consumes its values with next() and returns true.
+struct ArgCursor {
+    int argc = 0;
+    char **argv = nullptr;
+    int index = 0;
+
+    std::string current() const { return argv[index]; }
+    const char *next() {
+        if (index + 1 >= argc)
+            throw std::runtime_error("Missing value for " + current());
+        return argv[++index];
+    }
+    // Throws unless n more values follow the current flag.
+    void need(int n) const {
+        if (index + n >= argc)
+            throw std::runtime_error("Missing value for " + current());
+    }
+};
+
+// How the renderer is created. Modules fill this in configure().
+struct RendererSetup {
+    VeraConfig config{};
+    // Only for streamed scenes (USD or a version 3 cache); leave empty otherwise.
+    std::string sceneCache;
+    std::string camera;
+};
+
+// Shared state the application hands to modules.
+struct AppContext {
+    const AppOptions &options;
+    const ProjectConfig *project = nullptr; // null without --project
+    vera::Renderer &renderer;
+    FlyCamera &camera;
+    ImGuiOverlay *overlay = nullptr; // null in headless mode
+    bool headless = false;
+
+    // Short description of what is on screen, used in logs. Set by modules in start().
+    std::string label = "scene";
+    // Headless camera. Pre-filled from --eye/--target; modules may choose a better
+    // default in start() when options.hasCustomEye is false.
+    glm::dvec3 headlessEye{0.0};
+    glm::dvec3 headlessTarget{0.0};
+
+    // Headless renders fail (exit code 1) when fewer than this fraction of pixels hit
+    // geometry. Modules raise it when an almost empty frame means something broke.
+    double headlessMinHitFraction = 0.0;
+
+    // Per-frame state (interactive mode)
+    double dt = 0.0;
+    double seconds = 0.0; // time since start, the clock Vera animates against
+    double fps = 0.0;
+    double gpuMs = 0.0;
+    bool flyMode = false;
+    VkExtent2D extent{};
+};
+
+// An optional engine feature (voxel worlds, biome graphs, mesh scenes, ...). The
+// application calls these hooks in registration order, and stop() in reverse order.
+// Every hook has a do-nothing default so a module implements only what it needs.
+class Module {
+  public:
+    virtual ~Module() = default;
+    virtual const char *name() const noexcept = 0;
+
+    // Command line. Return true when the flag at the cursor belongs to this module.
+    virtual bool parseArg(ArgCursor &) { return false; }
+    virtual std::string helpText() const { return {}; }
+    // One-shot commands that run instead of the renderer (e.g. file export).
+    // Return an exit code to handle the invocation, or nullopt to continue.
+    virtual std::optional<int> runCommand(const AppOptions &) { return std::nullopt; }
+
+    // Text appended to the window title. Asked after start().
+    virtual std::string windowSubtitle() const { return {}; }
+    // Adjust how the renderer is created. Any strings a module points config fields
+    // at must stay alive until stop(). Only one module may claim config.scene: a
+    // module that finds it already set should stay inactive.
+    virtual void configure(const AppOptions &, const ProjectConfig *, RendererSetup &) {}
+
+    virtual void start(AppContext &) {}
+    virtual void onEvent(const SDL_Event &, AppContext &) {}
+    // Called once per frame inside the ImGui frame: update state and draw panels.
+    virtual void update(AppContext &) {}
+    virtual void prepareFrame(AppContext &, VeraFrame &) {}
+    virtual void stop(AppContext &) {}
+};
+
+} // namespace engine::core

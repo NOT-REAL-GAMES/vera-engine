@@ -440,131 +440,17 @@ uint32_t BiomeGraph::addNode(NodeKind kind, float x, float y, const std::string 
 }
 
 bool BiomeGraph::removeNode(uint32_t nodeId) {
-    auto it = std::find_if(nodes.begin(), nodes.end(), [&](const Node &n) { return n.id == nodeId; });
-    if (it == nodes.end() || it->kind == NodeKind::OutputTerrain)
+    const Node *n = findNode(nodeId);
+    if (!n || n->kind == NodeKind::OutputTerrain)
         return false; // never delete the OutputTerrain sink
-    std::unordered_set<uint32_t> pinIds;
-    for (const auto &p : it->inputs) pinIds.insert(p.id);
-    for (const auto &p : it->outputs) pinIds.insert(p.id);
-    links.erase(std::remove_if(links.begin(), links.end(), [&](const Link &l) {
-                    return pinIds.count(l.fromPin) || pinIds.count(l.toPin);
-                }),
-                links.end());
-    nodes.erase(it);
-    return true;
+    return Graph::removeNode(nodeId);
 }
 
-bool BiomeGraph::wouldCreateCycle(uint32_t fromNodeId, uint32_t toNodeId) const {
-    if (fromNodeId == toNodeId)
-        return true;
-    // Adding edge fromNodeId -> toNodeId creates a cycle iff fromNodeId is reachable from toNodeId.
-    std::vector<uint32_t> stack{toNodeId};
-    std::unordered_set<uint32_t> visited;
-    while (!stack.empty()) {
-        uint32_t cur = stack.back();
-        stack.pop_back();
-        if (cur == fromNodeId)
-            return true;
-        if (!visited.insert(cur).second)
-            continue;
-        const Node *cn = findNode(cur);
-        if (!cn)
-            continue;
-        for (const auto &outP : cn->outputs) {
-            for (const auto &l : links) {
-                if (l.fromPin == outP.id) {
-                    if (const Pin *dst = findPin(l.toPin))
-                        stack.push_back(dst->nodeId);
-                }
-            }
-        }
-    }
-    return false;
-}
-
-uint32_t BiomeGraph::addLink(uint32_t fromPin, uint32_t toPin) {
-    const Pin *src = findPin(fromPin);
-    const Pin *dst = findPin(toPin);
-    if (!src || !dst)
-        return 0;
-    // Allow user to drag from input to output by swapping
-    if (!src->isOutput && dst->isOutput) {
-        std::swap(fromPin, toPin);
-        std::swap(src, dst);
-    }
-    if (!src->isOutput || dst->isOutput)
-        return 0;
-    if (src->type != dst->type)
-        return 0;
-    if (wouldCreateCycle(src->nodeId, dst->nodeId))
-        return 0;
-    // Replace existing link driving toPin
-    removeLinksForPin(toPin);
-    Link l{nextLinkId++, fromPin, toPin};
-    links.push_back(l);
-    return l.id;
-}
-
-bool BiomeGraph::removeLink(uint32_t linkId) {
-    auto it = std::find_if(links.begin(), links.end(), [&](const Link &l) { return l.id == linkId; });
-    if (it == links.end())
-        return false;
-    links.erase(it);
-    return true;
-}
-
-bool BiomeGraph::removeLinksForPin(uint32_t pinId) {
-    size_t before = links.size();
-    links.erase(std::remove_if(links.begin(), links.end(), [&](const Link &l) {
-                    return l.fromPin == pinId || l.toPin == pinId;
-                }),
-                links.end());
-    return links.size() != before;
-}
-
-Node *BiomeGraph::findNode(uint32_t nodeId) noexcept {
-    for (auto &n : nodes)
-        if (n.id == nodeId)
-            return &n;
-    return nullptr;
-}
-const Node *BiomeGraph::findNode(uint32_t nodeId) const noexcept {
-    for (const auto &n : nodes)
-        if (n.id == nodeId)
-            return &n;
-    return nullptr;
-}
-Pin *BiomeGraph::findPin(uint32_t pinId) noexcept {
-    for (auto &n : nodes) {
-        for (auto &p : n.inputs)
-            if (p.id == pinId) return &p;
-        for (auto &p : n.outputs)
-            if (p.id == pinId) return &p;
-    }
-    return nullptr;
-}
-const Pin *BiomeGraph::findPin(uint32_t pinId) const noexcept {
-    for (const auto &n : nodes) {
-        for (const auto &p : n.inputs)
-            if (p.id == pinId) return &p;
-        for (const auto &p : n.outputs)
-            if (p.id == pinId) return &p;
-    }
-    return nullptr;
-}
 const Node *BiomeGraph::findOutputNode() const noexcept {
     for (const auto &n : nodes)
         if (n.kind == NodeKind::OutputTerrain)
             return &n;
     return nullptr;
-}
-uint32_t BiomeGraph::outputPin(uint32_t nodeId, size_t index) const noexcept {
-    const Node *n = findNode(nodeId);
-    return (n && index < n->outputs.size()) ? n->outputs[index].id : 0;
-}
-uint32_t BiomeGraph::inputPin(uint32_t nodeId, size_t index) const noexcept {
-    const Node *n = findNode(nodeId);
-    return (n && index < n->inputs.size()) ? n->inputs[index].id : 0;
 }
 
 const char *presetName(PresetId id) noexcept {

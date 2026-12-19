@@ -1,4 +1,4 @@
-#include "graph/project_config.hpp"
+#include "core/project_config.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <system_error>
 #include <unordered_map>
 
-namespace engine::graph {
+namespace engine::core {
 namespace {
 
 // Self-contained minimal JSON reader (same style as biome_json.cpp; no external deps).
@@ -177,7 +177,23 @@ bool parseProjectConfigJson(const std::string &json, ProjectConfig &out, std::st
     readStringField(root, "worlds_dir", cfg.worldsDir, error, ok);
     readStringField(root, "assets_dir", cfg.assetsDir, error, ok);
     readStringField(root, "default_biome", cfg.defaultBiome, error, ok);
+    readStringField(root, "default_scene", cfg.defaultScene, error, ok);
     if (!ok) return false;
+    if (const JVal *v = root.get("modules")) {
+        if (v->type != JVal::Array) {
+            if (error) *error = "project.json: 'modules' must be an array of module names";
+            return false;
+        }
+        cfg.hasModuleList = true;
+        cfg.modules.clear();
+        for (const JVal &m : v->arr) {
+            if (m.type != JVal::String || m.str.empty()) {
+                if (error) *error = "project.json: 'modules' must be an array of module names";
+                return false;
+            }
+            cfg.modules.push_back(m.str);
+        }
+    }
     if (const JVal *v = root.get("version")) {
         if (v->type != JVal::Number) {
             if (error) *error = "project.json: 'version' must be a number";
@@ -243,4 +259,4 @@ std::vector<std::filesystem::path> listProjectBiomes(const ProjectConfig &cfg) {
     return out;
 }
 
-} // namespace engine::graph
+} // namespace engine::core

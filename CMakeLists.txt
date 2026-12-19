@@ -118,24 +118,57 @@ add_library(engine_imgui STATIC
 target_include_directories(engine_imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
 target_link_libraries(engine_imgui PUBLIC SDL3::SDL3 Vulkan::Vulkan)
 
+# Optional engine modules. Biome graphs generate voxel worlds, so biome needs voxel.
+option(VERA_ENGINE_MODULE_SCENE "Build the mesh scene module (packs, glTF, OpenUSD, actors, cameras)" ON)
+option(VERA_ENGINE_MODULE_VOXEL "Build the procedural voxel world module" ON)
+option(VERA_ENGINE_MODULE_BIOME "Build the biome node graph module and editor (needs voxel)" ON)
+if(VERA_ENGINE_MODULE_BIOME AND NOT VERA_ENGINE_MODULE_VOXEL)
+    message(FATAL_ERROR "VERA_ENGINE_MODULE_BIOME requires VERA_ENGINE_MODULE_VOXEL=ON")
+endif()
+
+# Engine base: project manifest and image output. Pure C++23, no window or GPU deps.
+add_library(engine_base STATIC
+    src/core/project_config.cpp
+    src/core/image_io.cpp
+)
+target_include_directories(engine_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(engine_base PRIVATE -Wall -Wextra)
+
+# Engine core: application shell, module interface, window, swapchain, camera and
+# ImGui overlay. General purpose, with no voxel or biome knowledge.
+add_library(engine_core STATIC
+    src/core/app.cpp
+    src/core/window.cpp
+    src/core/swapchain.cpp
+)
+target_link_libraries(engine_core PUBLIC engine_base vera::vera engine_imgui SDL3::SDL3 Vulkan::Vulkan glm::glm Threads::Threads)
+target_compile_options(engine_core PRIVATE -Wall -Wextra)
+
 # Core non-destructive biome node graph library (pure C++23, no UI/SDL deps)
 add_library(biome_graph STATIC
     src/graph/biome_graph.cpp
     src/graph/biome_compiler.cpp
     src/graph/biome_json.cpp
-    src/graph/project_config.cpp
 )
-target_include_directories(biome_graph PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(biome_graph PUBLIC vera::vera Threads::Threads)
+target_link_libraries(biome_graph PUBLIC engine_base vera::vera Threads::Threads)
 target_compile_options(biome_graph PRIVATE -Wall -Wextra)
 
-# Interactive Engine + Node Graph Editor executable
-add_executable(vera-engine
-    src/main.cpp
-    src/editor/node_editor.cpp
-)
-target_include_directories(vera-engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(vera-engine PRIVATE biome_graph vera::vera engine_imgui SDL3::SDL3 Vulkan::Vulkan glm::glm Threads::Threads)
+# Stock engine executable: the core plus the modules enabled above
+add_executable(vera-engine src/main.cpp)
+target_link_libraries(vera-engine PRIVATE engine_core)
+if(VERA_ENGINE_MODULE_SCENE)
+    target_sources(vera-engine PRIVATE src/modules/scene/scene_module.cpp)
+    target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_SCENE)
+endif()
+if(VERA_ENGINE_MODULE_VOXEL)
+    target_sources(vera-engine PRIVATE src/modules/voxel/voxel_module.cpp)
+    target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_VOXEL)
+endif()
+if(VERA_ENGINE_MODULE_BIOME)
+    target_sources(vera-engine PRIVATE src/modules/biome/biome_module.cpp src/editor/node_editor.cpp)
+    target_link_libraries(vera-engine PRIVATE biome_graph)
+    target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_BIOME)
+endif()
 set_target_properties(vera-engine PROPERTIES
     BUILD_RPATH "${VERA_LIB_DIR}"
     INSTALL_RPATH "${VERA_LIB_DIR}"

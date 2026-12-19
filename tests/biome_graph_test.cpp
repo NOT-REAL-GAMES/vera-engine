@@ -219,6 +219,20 @@ void testProjectConfig() {
     require(minimal.name == "FallbackName", "Missing name should keep caller default");
     require(minimal.version == 2 && minimal.defaultBiome.empty(), "Minimal manifest version/default_biome mismatch");
 
+    require(!minimal.hasModuleList && minimal.usesModule("voxel") && minimal.usesModule("biome"),
+            "A manifest without a modules list should allow every module");
+
+    // 2b. Version 2 manifest: module list and default scene
+    ProjectConfig v2;
+    v2.projectDir = "/tmp/game";
+    require(parseProjectConfigJson(R"({"version":2,"modules":["scene"],"default_scene":"assets/town.vera"})", v2, &err),
+            ("Version 2 project.json parse failed: " + err).c_str());
+    require(v2.hasModuleList && v2.usesModule("scene") && !v2.usesModule("voxel") && !v2.usesModule("biome"),
+            "modules list should switch off unlisted modules");
+    require(v2.defaultScenePath() == fs::path("/tmp/game/assets/town.vera"), "default_scene path mismatch");
+    ProjectConfig badModules;
+    require(!parseProjectConfigJson(R"({"modules":"scene"})", badModules, &err), "Non-array modules should be rejected");
+
     // 3. Custom directory names
     ProjectConfig custom;
     require(parseProjectConfigJson(R"({"name":"Custom","biomes_dir":"content/biomes"})", custom, &err),

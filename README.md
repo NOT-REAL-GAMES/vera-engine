@@ -1,6 +1,19 @@
-# Vera Engine (Milestone 1)
+# Vera Engine
 
-Standalone C++23 voxel RPG engine and live non-destructive **Biome Node Graph Editor**, linking Vera as a pure renderer library (\`libvera.so\`).
+General-purpose C++23 engine built on the Vera renderer (`libvera.so`). A small core runs the application, and optional modules add world types and tools. The stock build ships the voxel world module and the live non-destructive **Biome Node Graph Editor**.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `src/core` | Engine core: application shell and frame loop (`app`), module interface (`module.hpp`), window, swapchain, fly camera, ImGui overlay, project manifest, image output. No voxel or biome knowledge. |
+| `src/modules/scene` | Scene module: opens mesh scenes (`.vera` packs, glTF, OpenUSD) with `--scene` and exposes authored cameras, animated actors and streaming status. |
+| `src/modules/voxel` | Voxel module: runs Vera's procedural voxel world and accepts a generator and palette from other modules. |
+| `src/modules/biome` | Biome module: compiles biome graphs into voxel generators and hosts the editor. Needs the voxel module. |
+| `src/nodegraph` | Generic node graph (nodes, typed pins, links, cycle checks). Header only, reusable by any module. |
+| `src/graph`, `src/editor` | Biome node set, compiler and node editor, built on the generic node graph (used by the biome module). |
+
+Modules are switched at configure time with `-DVERA_ENGINE_MODULE_SCENE`, `-DVERA_ENGINE_MODULE_VOXEL` and `-DVERA_ENGINE_MODULE_BIOME` (`ON` or `OFF`, all default `ON`). A game can also link `engine_core` and register its own modules; see `src/main.cpp` and `engine::core::Module`.
 
 ## Build
 
@@ -23,6 +36,17 @@ cmake --build /run/media/tremor/meow/vera-engine/build -j\$(nproc)
 /run/media/tremor/meow/vera-engine/build/vera-engine --headless-render redrock out.ppm --width 1280 --height 720
 \`\`\`
 
+## Mesh scenes (`--scene`)
+
+```bash
+# Open a mesh scene instead of the voxel world (pack, glTF or OpenUSD stage)
+vera-engine --scene /path/to/scene.vera --rt 1
+vera-engine --scene /path/to/stage.usda --camera shotCam
+vera-engine --scene /path/to/scene.vera --headless-render scene out.ppm --width 1280 --height 720
+```
+
+The **Scene** panel (**F2**) lists authored cameras to jump to, streaming status for USD stages, and each actor's visibility and animation clips. Packs start on their built-in route camera until you take the fly camera. Paths may be relative to the `--project` directory.
+
 ## Controls
 
 - **Tab** or **Right-Click on 3D viewport**: Toggle Fly Camera vs. Node Editor UI
@@ -31,6 +55,8 @@ cmake --build /run/media/tremor/meow/vera-engine/build -j\$(nproc)
 - **F8**: Toggle Vera RT Quality options
 - **Middle-Drag / Alt+Left-Drag**: Pan node graph canvas; **Scroll**: Zoom
 - **Right-Click Canvas**: Add node by category; **Right-Click Wire**: Disconnect link; **Delete**: Remove selected node
+
+`--frames N` quits the interactive app cleanly after N frames, which is handy for smoke tests.
 
 ## Tests
 
@@ -53,6 +79,15 @@ ctest --test-dir /run/media/tremor/meow/vera-engine/build --output-on-failure
   "default_biome": "biomes/merun_overworld.json"
 }
 ```
+
+Version 2 manifests may also choose engine modules and a startup mesh scene:
+
+```json
+{ "name": "MeshGame", "version": 2, "modules": ["scene"], "default_scene": "assets/town.glb" }
+```
+
+- `modules` lists the engine modules the project uses (`scene`, `voxel`, `biome`). Modules left out are switched off, and naming one the build lacks is an error. Without a `modules` list every built module is available, so version 1 manifests keep working unchanged.
+- `default_scene` opens that mesh scene at startup, as `--scene` would. It takes the place of the voxel world.
 
 - Startup graph priority: ```--graph <file>``` > ```--preset <name>``` (explicit) > ```default_biome``` > ```alpine```.
 - The editor toolbar shows the project name and a **Project Biomes** selector (with **Refresh**) listing every ```.json``` in ```<dir>/<biomes_dir>```; picking one loads it and triggers a live Vera rebuild. Save/Load default into ```<dir>/<biomes_dir>/```.

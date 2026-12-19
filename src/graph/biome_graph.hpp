@@ -1,4 +1,5 @@
 #pragma once
+#include "nodegraph/graph.hpp"
 #include <vera/vera.h>
 #include <array>
 #include <cstdint>
@@ -82,14 +83,8 @@ const NodeKindMeta &nodeKindMeta(NodeKind kind) noexcept;
 std::optional<NodeKind> nodeKindFromName(const std::string &name) noexcept;
 const char *nodeCategoryName(NodeCategory cat) noexcept;
 
-struct Pin {
-    uint32_t id = 0;
-    uint32_t nodeId = 0;
-    std::string name;
-    PinType type = PinType::Float;
-    bool isOutput = false;
-    float defaultValue = 0.0f; // for Float or Material index
-};
+using Pin = nodegraph::Pin<PinType>;
+using Link = nodegraph::Link;
 
 struct NodeParams {
     // General numeric / Constant / Clamp / Remap / Smoothstep / HeightMask / SlopeMask / Terrace
@@ -151,21 +146,12 @@ struct Node {
     std::vector<Pin> outputs;
 };
 
-struct Link {
-    uint32_t id = 0;
-    uint32_t fromPin = 0; // output pin id
-    uint32_t toPin = 0;   // input pin id
-};
-
-class BiomeGraph {
+// A biome terrain graph: the generic node graph plus the biome node set, a world
+// seed and an optional custom voxel palette.
+class BiomeGraph : public nodegraph::Graph<Node> {
   public:
     std::string name = "Untitled Biome";
     uint64_t seed = 1337;
-    uint32_t nextNodeId = 1;
-    uint32_t nextPinId = 1;
-    uint32_t nextLinkId = 1;
-    std::vector<Node> nodes;
-    std::vector<Link> links;
     bool useCustomPalette = false;
     std::array<VeraVoxelMaterial, VERA_VOXEL_PALETTE_SIZE> palette{};
 
@@ -173,25 +159,10 @@ class BiomeGraph {
     void clear();
     void resetPalette();
     uint32_t addNode(NodeKind kind, float x = 0.0f, float y = 0.0f, const std::string &customLabel = "");
+    // Like the generic removeNode, but never deletes the OutputTerrain sink.
     bool removeNode(uint32_t nodeId);
 
-    // Adds a directed link from an output pin to an input pin.
-    // Returns new link ID on success, or 0 if invalid types or if it would create a cycle.
-    // Replaces any existing link feeding toPin.
-    uint32_t addLink(uint32_t fromPin, uint32_t toPin);
-    bool removeLink(uint32_t linkId);
-    bool removeLinksForPin(uint32_t pinId);
-
-    bool wouldCreateCycle(uint32_t fromNodeId, uint32_t toNodeId) const;
-
-    Node *findNode(uint32_t nodeId) noexcept;
-    const Node *findNode(uint32_t nodeId) const noexcept;
-    const Pin *findPin(uint32_t pinId) const noexcept;
-    Pin *findPin(uint32_t pinId) noexcept;
     const Node *findOutputNode() const noexcept;
-
-    uint32_t outputPin(uint32_t nodeId, size_t index = 0) const noexcept;
-    uint32_t inputPin(uint32_t nodeId, size_t index = 0) const noexcept;
 };
 
 enum class PresetId : uint8_t {
