@@ -142,7 +142,7 @@ void SceneModule::drawPanel(core::AppContext &ctx) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", scenePath_.c_str());
     ImGui::TextDisabled("%.0f FPS  |  GPU %.2f ms  |  %ux%u", ctx.fps, ctx.gpuMs, ctx.extent.width, ctx.extent.height);
-    ImGui::TextDisabled("Tab or right-click: fly camera (WASD / QE / Shift)");
+    ImGui::TextDisabled("Tab or right-click: fly camera (WASD / QE / Shift, wheel = speed)");
 
     if (streamed_) {
         VeraSceneStatus s{};

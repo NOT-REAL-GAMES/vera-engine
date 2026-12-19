@@ -17,8 +17,12 @@ struct FlyCamera {
     double yaw = 0.0;
     double pitch = 0.0;
     double lookSensitivity = 0.0028; // radians per pixel of mouse motion
-    double speed = 32.0;             // world units per second
-    double fastSpeed = 120.0;
+    double speed = 4.0;              // world units per second
+    double fastMultiplier = 4.0;     // while the fast key is held
+
+    static constexpr double kMinSpeed = 0.05;
+    static constexpr double kMaxSpeed = 2000.0;
+    static constexpr double kSpeedStep = 1.25; // per scroll wheel notch
 
     struct MoveInput {
         bool forward = false, back = false, left = false, right = false, up = false, down = false, fast = false;
@@ -44,6 +48,12 @@ struct FlyCamera {
         pitch = std::clamp(std::asin(d.y / len), -1.48, 1.48);
     }
 
+    // Scale the speed exponentially: each notch multiplies it by kSpeedStep, so the
+    // same wheel covers walking around a model and crossing a landscape.
+    void adjustSpeed(double notches) noexcept {
+        speed = std::clamp(speed * std::pow(kSpeedStep, notches), kMinSpeed, kMaxSpeed);
+    }
+
     void look(double dxPixels, double dyPixels) noexcept {
         yaw += dxPixels * lookSensitivity;
         pitch = std::clamp(pitch - dyPixels * lookSensitivity, -1.48, 1.48);
@@ -52,7 +62,7 @@ struct FlyCamera {
     void move(const MoveInput &in, double dt) noexcept {
         const glm::dvec3 fwd = forward();
         const glm::dvec3 right = glm::normalize(glm::cross(fwd, glm::dvec3(0.0, 1.0, 0.0)));
-        const double step = (in.fast ? fastSpeed : speed) * dt;
+        const double step = speed * (in.fast ? fastMultiplier : 1.0) * dt;
         if (in.forward) position += fwd * step;
         if (in.back) position -= fwd * step;
         if (in.right) position += right * step;

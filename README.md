@@ -88,7 +88,8 @@ Point lights and the renderer:
 ## Controls
 
 - **Tab** or **Right-Click on 3D viewport**: Toggle Fly Camera vs. Node Editor UI
-- **W A S D / Q E / Shift**: Fly camera movement (Shift = fast)
+- **W A S D / Q E / Shift**: Fly camera movement (Shift = 4x faster)
+- **Scroll wheel**: Fly camera speed, in the viewport or while flying. Each notch multiplies it by 1.25, from 0.05 to 2000 m/s; it starts at 4 m/s
 - **G**: Toggle Biome Node Graph Editor window
 - **F8**: Toggle Vera RT Quality options
 - **Middle-Drag / Alt+Left-Drag**: Pan node graph canvas; **Scroll**: Zoom

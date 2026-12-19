@@ -1,3 +1,4 @@
+#include "core/fly_camera.hpp"
 #include "objects/object_world.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
@@ -17,6 +18,28 @@ glm::dvec3 worldPos(const ObjectWorld &w, Entity e) { return glm::dvec3(w.worldM
 
 int main() {
     try {
+        {
+            // Fly camera: the wheel scales speed exponentially and stays within its limits.
+            engine::core::FlyCamera cam;
+            const double base = cam.speed;
+            cam.adjustSpeed(3.0);
+            require(std::abs(cam.speed - base * std::pow(engine::core::FlyCamera::kSpeedStep, 3.0)) < 1e-9, "speed up");
+            cam.adjustSpeed(-3.0);
+            require(std::abs(cam.speed - base) < 1e-9, "speed back down");
+            cam.adjustSpeed(1000.0);
+            require(cam.speed == engine::core::FlyCamera::kMaxSpeed, "speed upper limit");
+            cam.adjustSpeed(-1000.0);
+            require(cam.speed == engine::core::FlyCamera::kMinSpeed, "speed lower limit");
+            cam.speed = 2.0;
+            cam.position = {};
+            engine::core::FlyCamera::MoveInput in;
+            in.forward = true;
+            cam.move(in, 0.5);
+            require(std::abs(cam.position.z + 1.0) < 1e-9, "moves speed * dt");
+            in.fast = true;
+            cam.move(in, 0.5);
+            require(std::abs(cam.position.z + 1.0 + cam.fastMultiplier) < 1e-9, "fast multiplies speed");
+        }
         ObjectWorld w;
         const Entity root = w.create("Root");
         const Entity child = w.create("Child", root);
