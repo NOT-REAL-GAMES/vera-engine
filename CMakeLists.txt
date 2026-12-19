@@ -169,6 +169,7 @@ target_link_libraries(engine_imguizmo PUBLIC engine_imgui)
 # Optional engine modules. Biome graphs generate voxel worlds, so biome needs voxel.
 option(VERA_ENGINE_MODULE_SCENE "Build the mesh scene module (packs, glTF, OpenUSD, actors, cameras)" ON)
 option(VERA_ENGINE_MODULE_VOXEL "Build the procedural voxel world module" ON)
+option(VERA_ENGINE_MODULE_ASSETS "Build the asset import module (needs the scene module)" ON)
 option(VERA_ENGINE_MODULE_OBJECTS "Build the game object module (ECS, hierarchy, inspector, gizmos)" ON)
 option(VERA_ENGINE_MODULE_BIOME "Build the biome node graph module and editor (needs voxel)" ON)
 if(VERA_ENGINE_MODULE_BIOME AND NOT VERA_ENGINE_MODULE_VOXEL)
@@ -180,7 +181,10 @@ add_library(engine_base STATIC
     src/core/project_config.cpp
     src/core/json.cpp
     src/core/image_io.cpp
+    src/core/asset_import.cpp
 )
+# Where the asset importer finds Vera's converter (tools/assets.py) at run time.
+target_compile_definitions(engine_base PRIVATE VERA_ENGINE_VERA_SRC_DIR="${VERA_SRC_DIR}")
 target_include_directories(engine_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(engine_base PRIVATE -Wall -Wextra)
 
@@ -237,6 +241,10 @@ if(VERA_ENGINE_MODULE_BIOME)
     target_sources(vera-engine PRIVATE src/modules/biome/biome_module.cpp src/editor/node_editor.cpp)
     target_link_libraries(vera-engine PRIVATE biome_graph)
     target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_BIOME)
+endif()
+if(VERA_ENGINE_MODULE_ASSETS AND VERA_ENGINE_MODULE_SCENE)
+    target_sources(vera-engine PRIVATE src/modules/assets/assets_module.cpp)
+    target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_ASSETS)
 endif()
 if(VERA_ENGINE_MODULE_OBJECTS)
     target_sources(vera-engine PRIVATE src/modules/objects/objects_module.cpp src/modules/objects/objects_editor.cpp)

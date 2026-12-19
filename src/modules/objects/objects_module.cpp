@@ -49,9 +49,11 @@ void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConf
     } else if (project) {
         file = project->worldsPath() / "objects.json";
     }
-    if (!file.empty())
+    if (!file.empty() && !loadedAtStartup_)
         std::snprintf(pathBuf_, sizeof(pathBuf_), "%s", file.string().c_str());
-    if (!file.empty() && std::filesystem::exists(file)) {
+    // Load once. When the editor switches scenes this runs again, and the objects in
+    // memory (with any unsaved edits) carry over.
+    if (!loadedAtStartup_ && !file.empty() && std::filesystem::exists(file)) {
         std::string err;
         if (!world_.load(file, &err))
             throw std::runtime_error("objects: " + err);
@@ -59,6 +61,7 @@ void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConf
                     file.string().c_str());
     }
 
+    loadedAtStartup_ = true;
     VeraConfig &cfg = setup.config;
     const bool rayTraced = cfg.scene != nullptr && (cfg.flags & VERA_ENABLE_RT) != 0;
     const bool hasLights = !world_.registry.view<PointLight>().empty();
@@ -94,6 +97,9 @@ void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConf
 }
 
 void ObjectsModule::start(core::AppContext &ctx) {
+    sentLights_.clear();
+    sentDaylight_ = -1;
+    pending_ = {};
     actorCount_ = ctx.renderer.actorCount();
     actorInfo_.resize(actorCount_);
     for (uint32_t i = 0; i < actorCount_; ++i)

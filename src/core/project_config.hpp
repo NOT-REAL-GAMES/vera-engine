@@ -51,6 +51,13 @@ struct ProjectConfig {
 // directory, manifest, or JSON is missing/invalid.
 bool loadProjectConfig(const std::filesystem::path &projectDir, ProjectConfig &out, std::string *error = nullptr);
 
+// Set (or with an empty string clear) "default_scene" in <projectDir>/project.json,
+// leaving the rest of the manifest text as it is. `scene` is relative to projectDir.
+bool setProjectDefaultScene(const std::filesystem::path &projectDir, const std::string &scene,
+                            std::string *error = nullptr);
+// The same edit on a manifest document (exposed for tests).
+std::string withDefaultScene(const std::string &manifestJson, const std::string &scene);
+
 // Parse a project.json document (exposed for tests).
 bool parseProjectConfigJson(const std::string &json, ProjectConfig &out, std::string *error = nullptr);
 

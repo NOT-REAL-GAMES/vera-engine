@@ -8,6 +8,7 @@ General-purpose C++23 engine built on the Vera renderer (`libvera.so`). A small 
 | --- | --- |
 | `src/core` | Engine core: application shell and frame loop (`app`), module interface (`module.hpp`), window, swapchain, fly camera, ImGui overlay, project manifest, image output. No voxel or biome knowledge. |
 | `src/modules/scene` | Scene module: opens mesh scenes (`.vera` packs, glTF, OpenUSD) with `--scene` and exposes authored cameras, animated actors and streaming status. |
+| `src/modules/assets` | Assets module: import models into the project and switch the open scene. The import itself is `src/core/asset_import`. |
 | `src/objects` | Game objects as an entity component system (EnTT): names, parent and child hierarchy, transforms, components, JSON save and load. No UI or GPU dependencies. |
 | `src/modules/objects` | Objects module: Hierarchy and Inspector panels, viewport gizmos, and the per-frame push of object transforms and lights to the renderer. |
 | `src/modules/voxel` | Voxel module: runs Vera's procedural voxel world and accepts a generator and palette from other modules. |
@@ -48,6 +49,23 @@ vera-engine --scene /path/to/scene.vera --headless-render scene out.ppm --width 
 ```
 
 The **Scene** panel (**F2**) lists authored cameras to jump to, streaming status for USD stages, and each actor's visibility and animation clips. Packs open on the fly camera near the origin; tick the route camera box to ride their built-in route instead (headless renders use the route unless `--eye` is given). Paths may be relative to the `--project` directory.
+
+## What opens at startup
+
+- `vera-engine` with no scene arguments opens an **empty scene**: sky, no terrain, and the Hierarchy and Inspector panels ready for objects and lights.
+- `--scene FILE` opens a mesh scene, and `--import FILE` imports a model and opens it.
+- `--preset NAME`, `--graph FILE.json` or `--project DIR` open a generated voxel world with the biome node graph editor.
+
+## Importing assets
+
+The **Assets** panel (**F4**) brings model files into the editor. Type or browse to a file and press Import, or drop the file on the window. `--import FILE` does the same from the command line and opens the result.
+
+- **Formats:** glTF (`.gltf`, `.glb`), OpenUSD (`.usd`, `.usda`, `.usdc`, `.usdz`), MaterialX (`.mtlx`) and existing Vera packs (`.vera`).
+- **Stored with the project:** with `--project`, the import is written to the project's assets folder as a self-contained `.vera` pack, so the project carries its own assets. Without a project the pack is written next to the source file.
+- **Project assets list:** every pack in the assets folder, with **Open** to switch the editor to it and **Startup** to make it the scene the project opens with (this writes `default_scene` in `project.json`). **Close** returns to the project's world or the empty scene.
+- **Converter:** anything other than a pack is converted by Vera's `tools/assets.py`, which needs Python with the packages in Vera's `tools/asset-requirements.txt`. The engine looks for it in the Vera source tree it was built against (`VERA_SRC_DIR` overrides) and uses `VERA_PYTHON`, a virtual environment kept with Vera, or `python3`.
+
+Vera loads one scene per renderer, so opening another asset restarts the renderer: the window closes and reopens on the new scene. Game objects stay in memory across the switch, but objects bound to the previous scene's mesh parts are dropped. An imported model replaces the open scene; placing several imported models in one scene needs renderer support for adding meshes at runtime.
 
 ## Game objects
 
@@ -109,7 +127,7 @@ Version 2 manifests may also choose engine modules and a startup mesh scene:
 - `modules` lists the engine modules the project uses (`scene`, `voxel`, `biome`). Modules left out are switched off, and naming one the build lacks is an error. Without a `modules` list every built module is available, so version 1 manifests keep working unchanged.
 - `default_scene` opens that mesh scene at startup, as `--scene` would. It takes the place of the voxel world.
 
-- Startup graph priority: ```--graph <file>``` > ```--preset <name>``` (explicit) > ```default_biome``` > ```alpine```.
+- Startup graph priority: ```--graph <file>``` > ```--preset <name>``` (explicit) > ```default_biome``` > ```alpine```. Outside a project, with neither flag, the editor opens an empty scene instead.
 - The editor toolbar shows the project name and a **Project Biomes** selector (with **Refresh**) listing every ```.json``` in ```<dir>/<biomes_dir>```; picking one loads it and triggers a live Vera rebuild. Save/Load default into ```<dir>/<biomes_dir>/```.
 - ```--headless-render <target> <out.ppm>``` accepts ```project``` (the project default biome), a ```.json``` path (also project-relative), or a preset name.
 - ```--export-preset <preset> <out.json>``` writes a built-in preset (```alpine```, ```redrock```, ```archipelago```, ```highlands```, ```continents```) as a biome graph JSON.

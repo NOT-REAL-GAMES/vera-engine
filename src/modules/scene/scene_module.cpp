@@ -9,7 +9,7 @@ namespace engine::scene {
 
 bool SceneModule::parseArg(core::ArgCursor &c) {
     const std::string a = c.current();
-    if (a == "--scene") scenePath_ = c.next();
+    if (a == "--scene") cliScenePath_ = c.next();
     else if (a == "--camera") cameraName_ = c.next();
     else if (a == "--scene-cache") cachePath_ = c.next();
     else return false;
@@ -28,9 +28,20 @@ std::string SceneModule::windowSubtitle() const {
 }
 
 void SceneModule::configure(const core::AppOptions &, const core::ProjectConfig *project, core::RendererSetup &setup) {
-    // --scene, else the project's default_scene.
-    if (scenePath_.empty() && project && !project->defaultScene.empty())
+    // A scene chosen in the editor or by an import, else --scene, else the project's
+    // default_scene. This runs again each time the editor switches scenes.
+    if (setup.sceneOverride)
+        scenePath_ = *setup.sceneOverride;
+    else if (!cliScenePath_.empty())
+        scenePath_ = cliScenePath_;
+    else if (project && !project->defaultScene.empty())
         scenePath_ = project->defaultScenePath().string();
+    else
+        scenePath_.clear();
+    followRoute_ = false;
+    streamed_ = false;
+    cameras_.clear();
+    actors_.clear();
     active_ = !scenePath_.empty() && setup.config.scene == nullptr;
     if (!active_)
         return;

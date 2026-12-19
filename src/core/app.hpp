@@ -1,5 +1,6 @@
 #pragma once
 #include "core/module.hpp"
+#include <optional>
 #include <vector>
 
 namespace engine::core {
@@ -19,6 +20,10 @@ class Application {
     AppOptions options_;
     bool hasProject_ = false;
     ProjectConfig project_;
+    // Scene chosen from inside the editor (AppContext::requestScene). While restart_
+    // is set, run() starts the interactive session again with it.
+    std::optional<std::string> sceneOverride_;
+    bool restart_ = false;
 
     bool parseCli(int argc, char **argv); // false when --help was handled
     void printHelp() const;
