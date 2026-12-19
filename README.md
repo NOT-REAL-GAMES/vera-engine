@@ -8,12 +8,14 @@ General-purpose C++23 engine built on the Vera renderer (`libvera.so`). A small 
 | --- | --- |
 | `src/core` | Engine core: application shell and frame loop (`app`), module interface (`module.hpp`), window, swapchain, fly camera, ImGui overlay, project manifest, image output. No voxel or biome knowledge. |
 | `src/modules/scene` | Scene module: opens mesh scenes (`.vera` packs, glTF, OpenUSD) with `--scene` and exposes authored cameras, animated actors and streaming status. |
+| `src/objects` | Game objects as an entity component system (EnTT): names, parent and child hierarchy, transforms, components, JSON save and load. No UI or GPU dependencies. |
+| `src/modules/objects` | Objects module: Hierarchy and Inspector panels, viewport gizmos, and the per-frame push of object transforms and lights to the renderer. |
 | `src/modules/voxel` | Voxel module: runs Vera's procedural voxel world and accepts a generator and palette from other modules. |
 | `src/modules/biome` | Biome module: compiles biome graphs into voxel generators and hosts the editor. Needs the voxel module. |
 | `src/nodegraph` | Generic node graph (nodes, typed pins, links, cycle checks). Header only, reusable by any module. |
 | `src/graph`, `src/editor` | Biome node set, compiler and node editor, built on the generic node graph (used by the biome module). |
 
-Modules are switched at configure time with `-DVERA_ENGINE_MODULE_SCENE`, `-DVERA_ENGINE_MODULE_VOXEL` and `-DVERA_ENGINE_MODULE_BIOME` (`ON` or `OFF`, all default `ON`). A game can also link `engine_core` and register its own modules; see `src/main.cpp` and `engine::core::Module`.
+Modules are switched at configure time with `-DVERA_ENGINE_MODULE_SCENE`, `-DVERA_ENGINE_MODULE_VOXEL`, `-DVERA_ENGINE_MODULE_BIOME` and `-DVERA_ENGINE_MODULE_OBJECTS` (`ON` or `OFF`, all default `ON`). A game can also link `engine_core` and register its own modules; see `src/main.cpp` and `engine::core::Module`.
 
 ## Build
 
@@ -45,7 +47,22 @@ vera-engine --scene /path/to/stage.usda --camera shotCam
 vera-engine --scene /path/to/scene.vera --headless-render scene out.ppm --width 1280 --height 720
 ```
 
-The **Scene** panel (**F2**) lists authored cameras to jump to, streaming status for USD stages, and each actor's visibility and animation clips. Packs start on their built-in route camera until you take the fly camera. Paths may be relative to the `--project` directory.
+The **Scene** panel (**F2**) lists authored cameras to jump to, streaming status for USD stages, and each actor's visibility and animation clips. Packs open on the fly camera near the origin; tick the route camera box to ride their built-in route instead (headless renders use the route unless `--eye` is given). Paths may be relative to the `--project` directory.
+
+## Game objects
+
+Every scene has a set of game objects, edited in the **Hierarchy** and **Inspector** panels (**F3**).
+
+- **Objects** have a name, a transform relative to their parent, and components. Drag one onto another in the Hierarchy to reparent it (it keeps its place in the world), or onto the empty space below the tree to move it to the top level. Right-click for more.
+- **Mesh parts**: each animated part of a `--scene` pack appears as an object with a Mesh component, grouped under one parent. Move, rotate or scale the parent to place the whole model; untick Visible to hide a part.
+- **Point Light** component: color, intensity and radius. Lights are drawn as dots in the viewport and can be clicked to select.
+- **Gizmo**: the selected object gets a move (**1**), rotate (**2**) or scale (**3**) gizmo in the viewport.
+- **Save / Load** writes the objects as JSON. `--objects FILE.json` picks the file; with `--project` the default is `<worlds_dir>/objects.json`, loaded at startup when present.
+
+Renderer limits to know about:
+
+- Point lights need a mesh scene with ray tracing (`--rt 1`), and Vera decides this at startup: it is switched on when the loaded objects file contains a light or with `--point-lights`. A mesh scene lit by point lights has no daylight. Some packs cannot use this mode at all, and voxel worlds do not support point lights yet.
+- New meshes cannot be added while running. Vera loads one scene per session, so objects you add are empties and lights; meshes come from the `--scene` file.
 
 ## Controls
 

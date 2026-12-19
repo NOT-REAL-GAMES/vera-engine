@@ -1,0 +1,81 @@
+#include "objects/object_world.hpp"
+#include <glm/gtc/matrix_transform.hpp>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+
+using namespace engine::objects;
+
+namespace {
+void require(bool ok, const char *what) {
+    if (!ok)
+        throw std::runtime_error(what);
+}
+bool near(const glm::dvec3 &a, const glm::dvec3 &b, double eps = 1e-4) { return glm::length(a - b) < eps; }
+glm::dvec3 worldPos(const ObjectWorld &w, Entity e) { return glm::dvec3(w.worldMatrix(e)[3]); }
+} // namespace
+
+int main() {
+    try {
+        ObjectWorld w;
+        const Entity root = w.create("Root");
+        const Entity child = w.create("Child", root);
+        const Entity leaf = w.create("Leaf", child);
+        require(w.roots().size() == 1 && w.childrenOf(root).size() == 1 && w.parentOf(leaf) == child, "hierarchy links");
+
+        // Parent transforms carry down the chain: rotate the root a quarter turn about Y.
+        w.registry.get<Transform>(root).position = {10.0, 0.0, 0.0};
+        w.registry.get<Transform>(root).rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0, 1, 0));
+        w.registry.get<Transform>(child).position = {0.0, 0.0, -2.0};
+        w.registry.get<Transform>(leaf).position = {1.0, 0.0, 0.0};
+        require(near(worldPos(w, child), {8.0, 0.0, 0.0}), "child world position");
+        require(near(worldPos(w, leaf), {8.0, 0.0, -1.0}), "leaf world position");
+        w.updateWorldTransforms();
+        require(near(glm::dvec3(w.registry.get<WorldTransform>(leaf).matrix[3]), {8.0, 0.0, -1.0}), "cached world transform");
+
+        // Reparenting keeps the object where it is in the world, and refuses cycles.
+        require(!w.setParent(root, leaf), "an object must not become its own descendant");
+        require(w.setParent(leaf, kNoEntity), "reparent to root");
+        require(w.roots().size() == 2 && w.childrenOf(child).empty(), "reparent relinks");
+        require(near(worldPos(w, leaf), {8.0, 0.0, -1.0}), "reparent keeps world position");
+        require(w.setParent(leaf, root) && near(worldPos(w, leaf), {8.0, 0.0, -1.0}), "reparent under rotated parent");
+
+        // setWorldMatrix solves for the local transform, including scale.
+        w.registry.get<Transform>(root).scale = {2.0f, 2.0f, 2.0f};
+        w.setWorldMatrix(child, glm::translate(glm::dmat4(1.0), glm::dvec3(1.0, 2.0, 3.0)));
+        require(near(worldPos(w, child), {1.0, 2.0, 3.0}), "setWorldMatrix position");
+        require(std::abs(w.registry.get<Transform>(child).scale.x - 0.5f) < 1e-4f, "setWorldMatrix compensates parent scale");
+
+        // Save and load round trip with components.
+        w.registry.emplace<PointLight>(leaf, glm::vec3(1.0f, 0.5f, 0.25f), 12.5f, 7.0f, false);
+        w.registry.emplace<ActorBinding>(child, 3u, false);
+        w.registry.get<Name>(leaf).value = "Lamp \"A\"";
+        const std::string text = w.toJson();
+        ObjectWorld r;
+        std::string err;
+        require(r.fromJson(text, &err), ("round trip parse: " + err).c_str());
+        require(r.roots().size() == 1, "round trip roots");
+        const Entity rRoot = r.roots()[0];
+        require(r.childrenOf(rRoot).size() == 2, "round trip children");
+        const Entity rChild = r.childrenOf(rRoot)[0], rLeaf = r.childrenOf(rRoot)[1];
+        require(r.registry.get<Name>(rLeaf).value == "Lamp \"A\"", "round trip name escaping");
+        require(near(worldPos(r, rLeaf), worldPos(w, leaf)) && near(worldPos(r, rChild), worldPos(w, child)), "round trip transforms");
+        const PointLight &pl = r.registry.get<PointLight>(rLeaf);
+        require(!pl.enabled && std::abs(pl.intensity - 12.5f) < 1e-4f && std::abs(pl.color.g - 0.5f) < 1e-4f, "round trip light");
+        require(r.registry.get<ActorBinding>(rChild).actor == 3u && !r.registry.get<ActorBinding>(rChild).visible, "round trip actor");
+        require(r.toJson() == text, "saving a loaded world reproduces the file");
+
+        // A bad file is rejected and leaves the world as it was.
+        require(!r.fromJson(R"({"objects":[{"id":1,"parent":9,"name":"x"}]})", &err), "unknown parent rejected");
+        require(r.roots().size() == 1, "failed load leaves the world untouched");
+
+        // Destroy removes the whole subtree.
+        w.destroy(root);
+        require(w.roots().empty() && w.registry.storage<entt::entity>().free_list() == 0, "destroy removes descendants");
+        std::printf("object-world-test: OK\n");
+        return 0;
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "object-world-test FAILED: %s\n", e.what());
+        return 1;
+    }
+}

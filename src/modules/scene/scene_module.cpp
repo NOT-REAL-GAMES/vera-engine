@@ -67,7 +67,7 @@ void SceneModule::start(core::AppContext &ctx) {
         actors_[i].info = ctx.renderer.actorInfo(i);
 
     // Pick the starting view: --eye/--target, else the named or first authored camera,
-    // else (packs) Vera's built-in route camera.
+    // else for packs the built-in route camera (headless) or a spot near the origin (interactive).
     const core::AppOptions &o = ctx.options;
     if (o.hasCustomEye) {
         ctx.camera.lookAt({o.eye[0], o.eye[1], o.eye[2]}, {o.target[0], o.target[1], o.target[2]});
@@ -81,8 +81,11 @@ void SceneModule::start(core::AppContext &ctx) {
         ctx.camera.lookAt(eye, target);
         ctx.headlessEye = eye;
         ctx.headlessTarget = target;
-    } else {
+    } else if (ctx.headless) {
         followRoute_ = true;
+    } else {
+        // Packs have no authored cameras. Start the fly camera a few steps back from the origin.
+        ctx.camera.lookAt({0.0, 1.2, 4.0}, {0.0, 1.0, 0.0});
     }
 
     std::printf("vera-engine: scene '%s' (%s, %zu cameras, %zu actors)\n", scenePath_.c_str(),
@@ -103,6 +106,7 @@ void SceneModule::update(core::AppContext &ctx) {
     // so the fly camera resumes from where it last was.
     if (ctx.flyMode)
         followRoute_ = false;
+    ctx.rendererCamera = followRoute_;
     if (showPanel_)
         drawPanel(ctx);
 }

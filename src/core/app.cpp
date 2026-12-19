@@ -292,6 +292,7 @@ int Application::runInteractive() {
         }
 
         overlay.beginFrame();
+        ctx.rendererCamera = false;
         for (Module *m : modules_)
             m->update(ctx);
         overlay.endFrame();

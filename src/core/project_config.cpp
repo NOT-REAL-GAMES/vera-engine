@@ -1,4 +1,5 @@
 #include "core/project_config.hpp"
+#include "core/json.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -11,127 +12,7 @@ namespace engine::core {
 namespace {
 
 // Self-contained minimal JSON reader (same style as biome_json.cpp; no external deps).
-struct JVal {
-    enum Type { Null, Bool, Number, String, Array, Object } type = Null;
-    double num = 0.0;
-    bool b = false;
-    std::string str;
-    std::vector<JVal> arr;
-    std::unordered_map<std::string, JVal> obj;
-
-    const JVal *get(const std::string &k) const {
-        if (type != Object) return nullptr;
-        auto it = obj.find(k);
-        return it == obj.end() ? nullptr : &it->second;
-    }
-};
-
-struct Parser {
-    const std::string &s;
-    size_t i = 0;
-    std::string err;
-    int depth = 0;
-
-    void skipWs() {
-        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i])))
-            ++i;
-    }
-    bool parseString(std::string &out) {
-        skipWs();
-        if (i >= s.size() || s[i] != '"') { err = "expected '\"'"; return false; }
-        ++i;
-        out.clear();
-        while (i < s.size()) {
-            char c = s[i++];
-            if (c == '"') return true;
-            if (c == '\\' && i < s.size()) {
-                char e = s[i++];
-                switch (e) {
-                case '"': out.push_back('"'); break;
-                case '\\': out.push_back('\\'); break;
-                case '/': out.push_back('/'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case 't': out.push_back('\t'); break;
-                default: out.push_back(e); break;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        err = "unterminated string";
-        return false;
-    }
-    bool parseValue(JVal &v) {
-        skipWs();
-        if (i >= s.size()) { err = "unexpected EOF"; return false; }
-        if (depth > 64) { err = "nesting too deep"; return false; }
-        char c = s[i];
-        if (c == '"') {
-            v.type = JVal::String;
-            return parseString(v.str);
-        }
-        if (c == '{') {
-            v.type = JVal::Object;
-            ++i;
-            ++depth;
-            skipWs();
-            if (i < s.size() && s[i] == '}') { ++i; --depth; return true; }
-            for (;;) {
-                std::string k;
-                if (!parseString(k)) return false;
-                skipWs();
-                if (i >= s.size() || s[i] != ':') { err = "expected ':'"; return false; }
-                ++i;
-                JVal val;
-                if (!parseValue(val)) return false;
-                v.obj[std::move(k)] = std::move(val);
-                skipWs();
-                if (i < s.size() && s[i] == ',') { ++i; continue; }
-                if (i < s.size() && s[i] == '}') { ++i; --depth; return true; }
-                err = "expected ',' or '}'";
-                return false;
-            }
-        }
-        if (c == '[') {
-            v.type = JVal::Array;
-            ++i;
-            ++depth;
-            skipWs();
-            if (i < s.size() && s[i] == ']') { ++i; --depth; return true; }
-            for (;;) {
-                JVal elem;
-                if (!parseValue(elem)) return false;
-                v.arr.push_back(std::move(elem));
-                skipWs();
-                if (i < s.size() && s[i] == ',') { ++i; continue; }
-                if (i < s.size() && s[i] == ']') { ++i; --depth; return true; }
-                err = "expected ',' or ']'";
-                return false;
-            }
-        }
-        if (c == 't' && s.compare(i, 4, "true") == 0) { v.type = JVal::Bool; v.b = true; i += 4; return true; }
-        if (c == 'f' && s.compare(i, 5, "false") == 0) { v.type = JVal::Bool; v.b = false; i += 5; return true; }
-        if (c == 'n' && s.compare(i, 4, "null") == 0) { v.type = JVal::Null; i += 4; return true; }
-        if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
-            size_t start = i;
-            if (s[i] == '-') ++i;
-            while (i < s.size() && (std::isdigit(static_cast<unsigned char>(s[i])) ||
-                                    s[i] == '.' || s[i] == 'e' || s[i] == 'E' || s[i] == '+' || s[i] == '-'))
-                ++i;
-            v.type = JVal::Number;
-            try {
-                v.num = std::stod(s.substr(start, i - start));
-            } catch (...) {
-                err = "invalid number";
-                return false;
-            }
-            return true;
-        }
-        err = std::string("unexpected char '") + c + "'";
-        return false;
-    }
-};
+using JVal = json::Value;
 
 void readStringField(const JVal &root, const char *key, std::string &dst, std::string *error, bool &ok) {
     const JVal *v = root.get(key);
@@ -148,19 +29,10 @@ void readStringField(const JVal &root, const char *key, std::string &dst, std::s
 } // namespace
 
 bool parseProjectConfigJson(const std::string &json, ProjectConfig &out, std::string *error) {
-    Parser p{json};
     JVal root;
-    // Skip UTF-8 BOM if present
-    if (json.size() >= 3 && static_cast<unsigned char>(json[0]) == 0xEF &&
-        static_cast<unsigned char>(json[1]) == 0xBB && static_cast<unsigned char>(json[2]) == 0xBF)
-        p.i = 3;
-    if (!p.parseValue(root)) {
-        if (error) *error = "project.json: JSON parse error: " + p.err;
-        return false;
-    }
-    p.skipWs();
-    if (p.i != json.size()) {
-        if (error) *error = "project.json: trailing characters after JSON document";
+    std::string parseErr;
+    if (!json::parse(json, root, &parseErr)) {
+        if (error) *error = "project.json: " + parseErr;
         return false;
     }
     if (root.type != JVal::Object) {
