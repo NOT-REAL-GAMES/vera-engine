@@ -8,9 +8,10 @@
 #include <stdexcept>
 #include <string>
 
-namespace engine::editor {
+namespace engine::core {
 
-class VkImGuiOverlay {
+// Dear ImGui drawn as a final pass over the swapchain image Vera rendered into.
+class ImGuiOverlay {
     VkDevice device_{};
     VkQueue queue_{};
     VkCommandPool pool_{};
@@ -25,10 +26,10 @@ class VkImGuiOverlay {
     }
 
   public:
-    VkImGuiOverlay() = default;
-    ~VkImGuiOverlay() { shutdown(); }
-    VkImGuiOverlay(const VkImGuiOverlay &) = delete;
-    VkImGuiOverlay &operator=(const VkImGuiOverlay &) = delete;
+    ImGuiOverlay() = default;
+    ~ImGuiOverlay() { shutdown(); }
+    ImGuiOverlay(const ImGuiOverlay &) = delete;
+    ImGuiOverlay &operator=(const ImGuiOverlay &) = delete;
 
     bool initialized() const noexcept { return initialized_; }
 
@@ -202,4 +203,4 @@ class VkImGuiOverlay {
     }
 };
 
-} // namespace engine::editor
+} // namespace engine::core

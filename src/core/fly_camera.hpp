@@ -1,0 +1,45 @@
+#pragma once
+#include <glm/glm.hpp>
+#include <algorithm>
+#include <cmath>
+
+namespace engine::core {
+
+// Free-fly camera with a 64-bit world position (for floating-origin rendering).
+// Yaw 0 looks along -Z; pitch is clamped short of straight up/down.
+struct FlyCamera {
+    glm::dvec3 position{0.0, 0.0, 0.0};
+    double yaw = 0.0;
+    double pitch = 0.0;
+    double lookSensitivity = 0.0028; // radians per pixel of mouse motion
+    double speed = 32.0;             // world units per second
+    double fastSpeed = 120.0;
+
+    struct MoveInput {
+        bool forward = false, back = false, left = false, right = false, up = false, down = false, fast = false;
+    };
+
+    glm::dvec3 forward() const noexcept {
+        return {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
+    }
+    glm::dvec3 target(double distance = 50.0) const noexcept { return position + forward() * distance; }
+
+    void look(double dxPixels, double dyPixels) noexcept {
+        yaw += dxPixels * lookSensitivity;
+        pitch = std::clamp(pitch - dyPixels * lookSensitivity, -1.48, 1.48);
+    }
+
+    void move(const MoveInput &in, double dt) noexcept {
+        const glm::dvec3 fwd = forward();
+        const glm::dvec3 right = glm::normalize(glm::cross(fwd, glm::dvec3(0.0, 1.0, 0.0)));
+        const double step = (in.fast ? fastSpeed : speed) * dt;
+        if (in.forward) position += fwd * step;
+        if (in.back) position -= fwd * step;
+        if (in.right) position += right * step;
+        if (in.left) position -= right * step;
+        if (in.up) position.y += step;
+        if (in.down) position.y -= step;
+    }
+};
+
+} // namespace engine::core

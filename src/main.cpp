@@ -1,11 +1,15 @@
 #include "editor/node_editor.hpp"
-#include "editor/vk_overlay.hpp"
+#include "core/fly_camera.hpp"
+#include "core/image_io.hpp"
+#include "core/imgui_overlay.hpp"
+#include "core/swapchain.hpp"
+#include "core/vk_check.hpp"
+#include "core/window.hpp"
 #include "graph/biome_compiler.hpp"
 #include "graph/biome_graph.hpp"
 #include "graph/biome_json.hpp"
 #include "graph/project_config.hpp"
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
 #include <glm/glm.hpp>
 #include <vera/vera.hpp>
 
@@ -28,11 +32,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace engine::graph;
 using namespace engine::editor;
-
-void checkVk(VkResult r, const char *op) {
-    if (r != VK_SUCCESS)
-        throw std::runtime_error(std::string(op) + " failed with VkResult " + std::to_string(r));
-}
+using namespace engine::core;
 
 bool parseVec3(const char *s, float out[3]) {
     return std::sscanf(s, "%f,%f,%f", &out[0], &out[1], &out[2]) == 3;
@@ -296,54 +296,23 @@ int runHeadless(const CliOptions &o, const LoadedProject &lp) {
         else if (d < 0.9999f) ++hits;
     }
 
-    std::ofstream ofs(o.headlessOut, std::ios::binary);
-    if (!ofs)
-        throw std::runtime_error("Cannot open output file: " + o.headlessOut);
-    ofs << "P6\n" << cfg.width << " " << cfg.height << "\n255\n";
-    std::vector<uint8_t> rgb(count * 3);
-    for (size_t i = 0; i < count; ++i) {
-        uint32_t p = pixels[i];
-        rgb[i * 3 + 0] = uint8_t(p & 0xffu);
-        rgb[i * 3 + 1] = uint8_t((p >> 8) & 0xffu);
-        rgb[i * 3 + 2] = uint8_t((p >> 16) & 0xffu);
-    }
-    ofs.write(reinterpret_cast<const char *>(rgb.data()), std::streamsize(rgb.size()));
+    writePpm(o.headlessOut, cfg.width, cfg.height, pixels);
     std::printf("headless-render: preset='%s' %ux%u hits=%u/%zu nanDepth=%u gpu=%.2fms out='%s'\n",
                 g.name.c_str(), cfg.width, cfg.height, hits, count, nanDepth, m.gpu_ms, o.headlessOut.c_str());
     return (nanDepth == 0 && hits > count / 20) ? 0 : 1;
 }
 
 int runInteractive(const CliOptions &o, const LoadedProject &lp) {
-    if (!SDL_Init(SDL_INIT_VIDEO))
-        throw std::runtime_error(std::string("SDL_Init failed: ") + SDL_GetError());
-
     const std::string windowTitle = lp.active ? (lp.cfg.name + " — Vera Engine Live Biome Node Graph Editor")
                                               : std::string("Vera Engine — Live Biome Node Graph Editor");
-    SDL_Window *window = SDL_CreateWindow(windowTitle.c_str(),
-                                          int(o.width), int(o.height),
-                                          SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    if (!window) {
-        SDL_Quit();
-        throw std::runtime_error(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
-    }
-
-    uint32_t extCount = 0;
-    const char *const *exts = SDL_Vulkan_GetInstanceExtensions(&extCount);
-    if (!exts) {
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        throw std::runtime_error(std::string("SDL_Vulkan_GetInstanceExtensions failed: ") + SDL_GetError());
-    }
-
-    int pixW = int(o.width), pixH = int(o.height);
-    SDL_GetWindowSizeInPixels(window, &pixW, &pixH);
+    Window window(windowTitle, o.width, o.height);
 
     VeraConfig cfg = vera_default_config();
-    cfg.width = uint32_t(pixW);
-    cfg.height = uint32_t(pixH);
+    cfg.width = window.pixelWidth();
+    cfg.height = window.pixelHeight();
     cfg.gpu = o.gpu;
-    cfg.instance_extensions = exts;
-    cfg.instance_extension_count = extCount;
+    cfg.instance_extensions = window.instanceExtensions();
+    cfg.instance_extension_count = window.instanceExtensionCount();
     std::string sceneStr = "voxels:" + std::to_string(o.seed);
     cfg.scene = sceneStr.c_str();
     cfg.flags = VERA_PRESENT | VERA_DEFERRED | VERA_DAYLIGHT | VERA_RESIDENT;
@@ -360,81 +329,11 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
     vera::Renderer renderer(cfg);
     VeraBackend gpu = renderer.backend();
 
-    VkSurfaceKHR surface{};
-    if (!SDL_Vulkan_CreateSurface(window, gpu.instance, nullptr, &surface))
-        throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
+    Swapchain swapchain(window.handle(), gpu, cfg.width, cfg.height);
+    const VkExtent2D extent = swapchain.extent();
 
-    VkSurfaceCapabilitiesKHR caps{};
-    checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, &caps), "surface caps");
-    uint32_t fmtCount = 0;
-    checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, &fmtCount, nullptr), "surface formats");
-    std::vector<VkSurfaceFormatKHR> fmts(fmtCount);
-    checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, &fmtCount, fmts.data()), "surface formats");
-    VkSurfaceFormatKHR chosenFmt = fmts[0];
-    for (const auto &f : fmts) {
-        if (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) {
-            chosenFmt = f;
-            break;
-        }
-    }
-
-    uint32_t pmCount = 0;
-    checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, &pmCount, nullptr), "present modes");
-    std::vector<VkPresentModeKHR> pms(pmCount);
-    checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface, &pmCount, pms.data()), "present modes");
-    VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
-    for (auto pm : pms) {
-        if (pm == VK_PRESENT_MODE_MAILBOX_KHR) {
-            presentMode = pm;
-            break;
-        }
-    }
-
-    VkExtent2D extent{cfg.width, cfg.height};
-    if (caps.currentExtent.width != UINT32_MAX)
-        extent = caps.currentExtent;
-    uint32_t imgCount = std::max(caps.minImageCount + 1u, VERA_IN_FLIGHT);
-    if (caps.maxImageCount > 0)
-        imgCount = std::min(imgCount, caps.maxImageCount);
-
-    VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    sci.surface = surface;
-    sci.minImageCount = imgCount;
-    sci.imageFormat = chosenFmt.format;
-    sci.imageColorSpace = chosenFmt.colorSpace;
-    sci.imageExtent = extent;
-    sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform = caps.currentTransform;
-    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = presentMode;
-    sci.clipped = VK_TRUE;
-
-    VkSwapchainKHR swapchain{};
-    checkVk(vkCreateSwapchainKHR(gpu.device, &sci, nullptr, &swapchain), "create swapchain");
-    uint32_t scCount = 0;
-    checkVk(vkGetSwapchainImagesKHR(gpu.device, swapchain, &scCount, nullptr), "get swapchain images");
-    std::vector<VkImage> scImages(scCount);
-    checkVk(vkGetSwapchainImagesKHR(gpu.device, swapchain, &scCount, scImages.data()), "get swapchain images");
-    std::vector<VkImageView> scViews(scCount);
-    for (uint32_t i = 0; i < scCount; ++i) {
-        VkImageViewCreateInfo iv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        iv.image = scImages[i];
-        iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        iv.format = chosenFmt.format;
-        iv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        checkVk(vkCreateImageView(gpu.device, &iv, nullptr, &scViews[i]), "create swapchain view");
-    }
-
-    std::array<VkSemaphore, VERA_IN_FLIGHT> acquireSem{};
-    std::vector<VkSemaphore> presentSem(scCount);
-    VkSemaphoreCreateInfo semInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (auto &s : acquireSem) checkVk(vkCreateSemaphore(gpu.device, &semInfo, nullptr, &s), "create acquire sem");
-    for (auto &s : presentSem) checkVk(vkCreateSemaphore(gpu.device, &semInfo, nullptr, &s), "create present sem");
-
-    VkImGuiOverlay overlay;
-    overlay.init(window, gpu, chosenFmt.format, caps.minImageCount, scCount);
+    ImGuiOverlay overlay;
+    overlay.init(window.handle(), gpu, swapchain.format(), swapchain.minImageCount(), swapchain.imageCount());
 
     // Initialize Biome Node Graph Editor & push initial generator to Vera
     BiomeNodeEditor editor;
@@ -471,9 +370,9 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
 
     // Camera state (64-bit world position for floating-origin rendering)
     double startGround = double(std::max(activeCompiled->evalHeightOnly(0.0f, 110.0f), activeCompiled->defaultWaterLevel));
-    glm::dvec3 camPos{0.0, startGround + 28.0, 110.0};
-    double camYaw = 0.0;   // 0 = looking along -Z
-    double camPitch = -0.18;
+    FlyCamera camera;
+    camera.position = {0.0, startGround + 28.0, 110.0};
+    camera.pitch = -0.18;
     bool flyMode = false;
     bool skipNextMouseMotion = false;
     bool pendingRebuild = false;
@@ -486,6 +385,12 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
     double smoothFps = 60.0;
     double lastGpuMs = 0.0;
     bool running = true;
+
+    auto setFlyMode = [&](bool on) {
+        flyMode = on;
+        window.setRelativeMouse(on);
+        if (on) skipNextMouseMotion = true;
+    };
 
     while (running) {
         auto now = Clock::now();
@@ -500,16 +405,12 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
                 running = false;
             } else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                 if (e.key.key == SDLK_ESCAPE) {
-                    if (flyMode) {
-                        flyMode = false;
-                        SDL_SetWindowRelativeMouseMode(window, false);
-                    } else {
+                    if (flyMode)
+                        setFlyMode(false);
+                    else
                         running = false;
-                    }
                 } else if (e.key.key == SDLK_TAB) {
-                    flyMode = !flyMode;
-                    SDL_SetWindowRelativeMouseMode(window, flyMode);
-                    if (flyMode) skipNextMouseMotion = true;
+                    setFlyMode(!flyMode);
                 } else if (e.key.key == SDLK_G && !overlay.wantCaptureKeyboard()) {
                     editor.open = !editor.open;
                 } else if (e.key.key == SDLK_P && !overlay.wantCaptureKeyboard()) {
@@ -518,35 +419,30 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
                     editor.showRtPanel = !editor.showRtPanel;
                 }
             } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
-                if (!overlay.wantCaptureMouse()) {
-                    flyMode = !flyMode;
-                    SDL_SetWindowRelativeMouseMode(window, flyMode);
-                    if (flyMode) skipNextMouseMotion = true;
-                }
+                if (!overlay.wantCaptureMouse())
+                    setFlyMode(!flyMode);
             } else if (e.type == SDL_EVENT_MOUSE_MOTION && flyMode) {
-                if (skipNextMouseMotion) {
+                if (skipNextMouseMotion)
                     skipNextMouseMotion = false;
-                } else {
-                    camYaw += double(e.motion.xrel) * 0.0028;
-                    camPitch = std::clamp(camPitch - double(e.motion.yrel) * 0.0028, -1.48, 1.48);
-                }
+                else
+                    camera.look(double(e.motion.xrel), double(e.motion.yrel));
             }
         }
 
         // Smooth WASD/QE/Shift fly camera
         if (flyMode || !overlay.wantCaptureKeyboard()) {
             const bool *keys = SDL_GetKeyboardState(nullptr);
-            glm::dvec3 fwd{std::sin(camYaw) * std::cos(camPitch), std::sin(camPitch), -std::cos(camYaw) * std::cos(camPitch)};
-            glm::dvec3 right = glm::normalize(glm::cross(fwd, glm::dvec3(0.0, 1.0, 0.0)));
-            double speed = (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) ? 120.0 : 32.0;
-            double step = speed * double(dt);
-            if (keys[SDL_SCANCODE_W]) camPos += fwd * step;
-            if (keys[SDL_SCANCODE_S]) camPos -= fwd * step;
-            if (keys[SDL_SCANCODE_D]) camPos += right * step;
-            if (keys[SDL_SCANCODE_A]) camPos -= right * step;
-            if (keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_SPACE]) camPos.y += step;
-            if (keys[SDL_SCANCODE_Q] || keys[SDL_SCANCODE_LCTRL]) camPos.y -= step;
+            FlyCamera::MoveInput in;
+            in.forward = keys[SDL_SCANCODE_W];
+            in.back = keys[SDL_SCANCODE_S];
+            in.right = keys[SDL_SCANCODE_D];
+            in.left = keys[SDL_SCANCODE_A];
+            in.up = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_SPACE];
+            in.down = keys[SDL_SCANCODE_Q] || keys[SDL_SCANCODE_LCTRL];
+            in.fast = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+            camera.move(in, double(dt));
         }
+        const glm::dvec3 camPos = camera.position;
 
         // Build ImGui frame
         overlay.beginFrame();
@@ -556,7 +452,7 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
         tel.camX = camPos.x;
         tel.camY = camPos.y;
         tel.camZ = camPos.z;
-        tel.camYaw = float(camYaw);
+        tel.camYaw = float(camera.yaw);
         tel.flyMode = flyMode;
         tel.rtEnabled = (o.rt != 0);
         tel.width = extent.width;
@@ -598,13 +494,10 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
         }
 
         uint32_t imgIdx = 0;
-        VkResult acq = vkAcquireNextImageKHR(gpu.device, swapchain, UINT64_MAX, acquireSem[slot], VK_NULL_HANDLE, &imgIdx);
-        if (acq == VK_ERROR_OUT_OF_DATE_KHR)
+        if (!swapchain.acquire(slot, imgIdx))
             continue;
-        checkVk(acq, "acquire swapchain image");
 
-        glm::dvec3 fwd{std::sin(camYaw) * std::cos(camPitch), std::sin(camPitch), -std::cos(camYaw) * std::cos(camPitch)};
-        glm::dvec3 tgt = camPos + fwd * 50.0;
+        const glm::dvec3 tgt = camera.target();
 
         VeraFrame f = vera_default_frame();
         f.work = VERA_WORLD;
@@ -616,41 +509,25 @@ int runInteractive(const CliOptions &o, const LoadedProject &lp) {
         f.target64[0] = tgt.x; f.target64[1] = tgt.y; f.target64[2] = tgt.z;
         f.eye[0] = float(camPos.x); f.eye[1] = float(camPos.y); f.eye[2] = float(camPos.z);
         f.target[0] = float(tgt.x); f.target[1] = float(tgt.y); f.target[2] = float(tgt.z);
-        f.destination = scImages[imgIdx];
+        f.destination = swapchain.image(imgIdx);
         f.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         f.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        f.wait_binary = acquireSem[slot];
+        f.wait_binary = swapchain.acquireSemaphore(slot);
         f.signal_binary = overlay.readySemaphore(slot);
 
         VeraTicket ticket = renderer.render(f);
         pendingTicket[slot] = ticket.value;
 
-        overlay.submit(slot, scImages[imgIdx], scViews[imgIdx], extent, presentSem[imgIdx]);
-
-        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-        pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores = &presentSem[imgIdx];
-        pi.swapchainCount = 1;
-        pi.pSwapchains = &swapchain;
-        pi.pImageIndices = &imgIdx;
-        VkResult pres = vkQueuePresentKHR(gpu.queue, &pi);
-        if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR && pres != VK_ERROR_OUT_OF_DATE_KHR)
-            checkVk(pres, "present");
+        overlay.submit(slot, swapchain.image(imgIdx), swapchain.view(imgIdx), extent, swapchain.presentSemaphore(imgIdx));
+        swapchain.present(imgIdx);
 
         slot = (slot + 1u) % VERA_IN_FLIGHT;
     }
 
-    // Drain Vera before releasing compiled graph & Vulkan resources
+    // Drain Vera before releasing the compiled graph. The overlay, swapchain, renderer and
+    // window then tear down in reverse declaration order.
     vkDeviceWaitIdle(gpu.device);
     renderer.setVoxelGenerator(nullptr);
-    overlay.shutdown();
-    for (auto s : acquireSem) vkDestroySemaphore(gpu.device, s, nullptr);
-    for (auto s : presentSem) vkDestroySemaphore(gpu.device, s, nullptr);
-    for (auto v : scViews) vkDestroyImageView(gpu.device, v, nullptr);
-    vkDestroySwapchainKHR(gpu.device, swapchain, nullptr);
-    vkDestroySurfaceKHR(gpu.instance, surface, nullptr);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
     return 0;
 }
 

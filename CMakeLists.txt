@@ -118,6 +118,17 @@ add_library(engine_imgui STATIC
 target_include_directories(engine_imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
 target_link_libraries(engine_imgui PUBLIC SDL3::SDL3 Vulkan::Vulkan)
 
+# Engine core: window, swapchain, camera, ImGui overlay, image output.
+# General-purpose application shell with no voxel or biome knowledge.
+add_library(engine_core STATIC
+    src/core/window.cpp
+    src/core/swapchain.cpp
+    src/core/image_io.cpp
+)
+target_include_directories(engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(engine_core PUBLIC vera::vera engine_imgui SDL3::SDL3 Vulkan::Vulkan glm::glm)
+target_compile_options(engine_core PRIVATE -Wall -Wextra)
+
 # Core non-destructive biome node graph library (pure C++23, no UI/SDL deps)
 add_library(biome_graph STATIC
     src/graph/biome_graph.cpp
@@ -135,7 +146,7 @@ add_executable(vera-engine
     src/editor/node_editor.cpp
 )
 target_include_directories(vera-engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(vera-engine PRIVATE biome_graph vera::vera engine_imgui SDL3::SDL3 Vulkan::Vulkan glm::glm Threads::Threads)
+target_link_libraries(vera-engine PRIVATE engine_core biome_graph vera::vera engine_imgui SDL3::SDL3 Vulkan::Vulkan glm::glm Threads::Threads)
 set_target_properties(vera-engine PROPERTIES
     BUILD_RPATH "${VERA_LIB_DIR}"
     INSTALL_RPATH "${VERA_LIB_DIR}"
