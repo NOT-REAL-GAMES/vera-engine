@@ -70,7 +70,7 @@ void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConf
     if (noLights_)
         lightsBlockedReason_ = "Point lights were switched off with --no-point-lights.";
     else if (!rayTraced)
-        lightsBlockedReason_ = "Point lights need ray tracing. Save, then start again with --rt 1.";
+        lightsBlockedReason_ = "Point lights need ray tracing, which is switched off (--rt 0).";
     else if (forceLights_)
         cfg.flags |= VERA_POINT_LIGHTS;
     else

@@ -61,7 +61,7 @@ Every scene has a set of game objects, edited in the **Hierarchy** and **Inspect
 
 Point lights and the renderer:
 
-- Point lights need ray tracing (`--rt 1`). They work in mesh scenes and in voxel worlds, and are positioned in world metres.
+- Ray tracing is on by default (`--rt 0` turns it off), and point lights need it. They work in mesh scenes and in voxel worlds, and are positioned in world metres.
 - The **Daylight** box in the Hierarchy panel keeps the sun and sky alongside the lights. Untick it for night, where the point lights dominate. The setting is saved with the objects.
 - Vera decides at startup whether a scene can take point lights, so the engine asks for them on every ray traced scene. A scene that cannot take them with the current settings (for example `route.vera` with `--sparse-rt`) starts without, and the Inspector says so. `--no-point-lights` never asks; `--point-lights` fails at startup instead of falling back.
 - These need a Vera build that has `vera_set_daylight` (CMake reports which it found). With an older Vera, point lights replace daylight in mesh scenes, are unavailable in voxel worlds, and are only switched on when the objects file contains a light or with `--point-lights`.

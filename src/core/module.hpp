@@ -20,7 +20,8 @@ struct AppOptions {
     uint32_t height = 900;
     uint32_t gpu = 0;
     uint64_t seed = 1337;
-    uint32_t rt = 0;
+    uint32_t rt = 1;         // ray tracing, on unless --rt 0
+    bool rtExplicit = false; // --rt or --sparse-rt was given, so do not fall back
     bool sparseRt = false;
     uint32_t scalePercent = 100;
     uint32_t temporal = 0;
