@@ -14,16 +14,29 @@ if(NOT VERA_SRC_DIR)
     if(DEFINED ENV{VERA_SRC_DIR} AND EXISTS "$ENV{VERA_SRC_DIR}/include/vera/vera.h")
         set(VERA_SRC_DIR "$ENV{VERA_SRC_DIR}")
     else()
+        # Take the first checkout whose header has the current light API
+        # (vera_set_daylight), so a stale side checkout does not shadow an up to date
+        # one. Failing that, take the first checkout found.
+        set(_vera_fallback "")
         foreach(_cand
-            "${CMAKE_CURRENT_SOURCE_DIR}/../vera/.deps/voxels/src"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vera"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vera/.deps/voxels/src"
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vera"
         )
             if(EXISTS "${_cand}/include/vera/vera.h")
-                get_filename_component(VERA_SRC_DIR "${_cand}" REALPATH)
-                break()
+                if(NOT _vera_fallback)
+                    get_filename_component(_vera_fallback "${_cand}" REALPATH)
+                endif()
+                file(STRINGS "${_cand}/include/vera/vera.h" _cand_current REGEX "vera_set_daylight")
+                if(_cand_current)
+                    get_filename_component(VERA_SRC_DIR "${_cand}" REALPATH)
+                    break()
+                endif()
             endif()
         endforeach()
+        if(NOT VERA_SRC_DIR)
+            set(VERA_SRC_DIR "${_vera_fallback}")
+        endif()
     endif()
 endif()
 
@@ -66,6 +79,9 @@ find_package(glm CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 
 # Imported shared library for Vera (pure renderer, no SDL/ImGui deps)
+# Look the library up on every configure, so a build directory made against one Vera
+# picks up another when the detected or given paths change.
+unset(VERA_LIB CACHE)
 find_library(VERA_LIB NAMES vera PATHS "${VERA_BUILD_DIR}" "${VERA_BUILD_DIR}/Release" NO_DEFAULT_PATH)
 if(NOT VERA_LIB)
     message(FATAL_ERROR
@@ -201,7 +217,9 @@ if(_vera_light_env)
     message(STATUS "Vera: point lights with daylight, voxel lights and route camera available")
 else()
     set(VERA_HAS_LIGHT_ENVIRONMENT OFF)
-    message(STATUS "Vera: older light API (no daylight with point lights, no voxel lights)")
+    message(WARNING "Vera at ${VERA_SRC_DIR} is an older build: point lights replace daylight in "
+        "mesh scenes, do not work in voxel worlds, and need --point-lights. Update Vera, or pass "
+        "-DVERA_SRC_DIR and -DVERA_BUILD_DIR for a current one.")
 endif()
 
 # Stock engine executable: the core plus the modules enabled above
