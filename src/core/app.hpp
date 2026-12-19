@@ -24,6 +24,7 @@ class Application {
     // is set, run() starts the interactive session again with it.
     std::optional<std::string> sceneOverride_;
     bool restart_ = false;
+    double cameraSpeed_ = 0.0; // fly speed carried across scene switches; 0 = default
 
     bool parseCli(int argc, char **argv); // false when --help was handled
     void printHelp() const;

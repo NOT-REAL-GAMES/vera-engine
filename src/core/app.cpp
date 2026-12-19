@@ -259,6 +259,9 @@ int Application::runInteractive() {
     overlay.init(window.handle(), gpu, swapchain.format(), swapchain.minImageCount(), swapchain.imageCount());
 
     FlyCamera camera;
+    if (cameraSpeed_ > 0.0)
+        camera.speed = cameraSpeed_;
+    double speedNoticeUntil = 0.0;
     AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
     ctx.overlay = &overlay;
     ctx.rendererFlags = cfg.flags;
@@ -313,6 +316,12 @@ int Application::runInteractive() {
             } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
                 if (!overlay.wantCaptureMouse())
                     setFlyMode(!ctx.flyMode);
+            } else if (e.type == SDL_EVENT_MOUSE_WHEEL && (ctx.flyMode || !overlay.wantCaptureMouse())) {
+                // Scroll wheel: fly speed, unless a panel under the pointer wants the wheel.
+                if (e.wheel.y != 0.0f) {
+                    camera.adjustSpeed(double(e.wheel.y));
+                    speedNoticeUntil = ctx.seconds + 1.5;
+                }
             } else if (e.type == SDL_EVENT_MOUSE_MOTION && ctx.flyMode) {
                 if (skipNextMouseMotion)
                     skipNextMouseMotion = false;
@@ -341,6 +350,17 @@ int Application::runInteractive() {
         ctx.rendererCamera = false;
         for (Module *m : modules_)
             m->update(ctx);
+        if (ctx.seconds < speedNoticeUntil) {
+            // Brief readout of the new speed at the bottom of the viewport.
+            char text[64];
+            std::snprintf(text, sizeof(text), "Camera speed %.*f m/s", camera.speed < 10.0 ? 2 : 0, camera.speed);
+            const ImVec2 size = ImGui::CalcTextSize(text);
+            const ImVec2 pos((float(ctx.extent.width) - size.x) * 0.5f, float(ctx.extent.height) - size.y - 28.0f);
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            dl->AddRectFilled(ImVec2(pos.x - 10.0f, pos.y - 6.0f), ImVec2(pos.x + size.x + 10.0f, pos.y + size.y + 6.0f),
+                              IM_COL32(0, 0, 0, 170), 6.0f);
+            dl->AddText(pos, IM_COL32(255, 255, 255, 255), text);
+        }
         overlay.endFrame();
 
         if (ctx.sceneChangeRequested) {
@@ -406,6 +426,7 @@ int Application::runInteractive() {
 
     // Drain Vera before modules release anything its worker threads may reference. The
     // overlay, swapchain, renderer and window then tear down in reverse declaration order.
+    cameraSpeed_ = camera.speed;
     vkDeviceWaitIdle(gpu.device);
     stopModules(ctx);
     return 0;
