@@ -1,4 +1,4 @@
-#include "graph/project_config.hpp"
+#include "core/project_config.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <system_error>
 #include <unordered_map>
 
-namespace engine::graph {
+namespace engine::core {
 namespace {
 
 // Self-contained minimal JSON reader (same style as biome_json.cpp; no external deps).
@@ -243,4 +243,4 @@ std::vector<std::filesystem::path> listProjectBiomes(const ProjectConfig &cfg) {
     return out;
 }
 
-} // namespace engine::graph
+} // namespace engine::core

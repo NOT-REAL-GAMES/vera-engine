@@ -1,0 +1,328 @@
+#include "core/app.hpp"
+#include "core/image_io.hpp"
+#include "core/imgui_overlay.hpp"
+#include "core/swapchain.hpp"
+#include "core/window.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace engine::core {
+namespace {
+using Clock = std::chrono::steady_clock;
+
+bool parseVec3d(const char *s, double out[3]) {
+    return std::sscanf(s, "%lf,%lf,%lf", &out[0], &out[1], &out[2]) == 3;
+}
+} // namespace
+
+void Application::printHelp() const {
+    std::printf(
+        "Vera Engine\n"
+        "Usage: vera-engine [options]\n"
+        "  --width N --height N         Window or render resolution (default 1600x900)\n"
+        "  --gpu N                      Vulkan GPU index (default 0)\n"
+        "  --project DIR                Load game project DIR/project.json\n"
+        "  --seed N                     World seed (default 1337)\n"
+        "  --rt 0|1                     Enable ray tracing (default 0)\n"
+        "  --sparse-rt                  Enable sparse RT + temporal KRU\n"
+        "  --scale N --temporal 0..4    Resolution scale & KRU mode\n"
+        "  --frames N                   Quit after N interactive frames (smoke tests)\n"
+        "  --headless-render TARGET OUT.ppm [--eye x,y,z --target x,y,z]\n"
+        "                               Render a single frame headlessly to PPM\n");
+    for (const Module *m : modules_) {
+        const std::string h = m->helpText();
+        if (!h.empty())
+            std::printf("\n%s module:\n%s", m->name(), h.c_str());
+    }
+}
+
+bool Application::parseCli(int argc, char **argv) {
+    AppOptions &o = options_;
+    ArgCursor c{argc, argv, 1};
+    for (; c.index < argc; ++c.index) {
+        const std::string a = c.current();
+        if (a == "--width") o.width = uint32_t(std::stoul(c.next()));
+        else if (a == "--height") o.height = uint32_t(std::stoul(c.next()));
+        else if (a == "--gpu") o.gpu = uint32_t(std::stoul(c.next()));
+        else if (a == "--seed") o.seed = std::stoull(c.next());
+        else if (a == "--rt") o.rt = uint32_t(std::stoul(c.next()));
+        else if (a == "--sparse-rt") { o.sparseRt = true; o.rt = 1; }
+        else if (a == "--scale") o.scalePercent = uint32_t(std::stoul(c.next()));
+        else if (a == "--temporal") o.temporal = uint32_t(std::stoul(c.next()));
+        else if (a == "--project") o.projectDir = c.next();
+        else if (a == "--frames") o.maxFrames = std::stoull(c.next());
+        else if (a == "--eye") o.hasCustomEye = parseVec3d(c.next(), o.eye);
+        else if (a == "--target") parseVec3d(c.next(), o.target);
+        else if (a == "--headless-render") {
+            c.need(2);
+            o.headless = true;
+            o.headlessTarget = c.next();
+            o.headlessOut = c.next();
+        } else if (a == "--help" || a == "-h") {
+            printHelp();
+            return false;
+        } else {
+            for (Module *m : modules_)
+                if (m->parseArg(c))
+                    break;
+        }
+    }
+    return true;
+}
+
+int Application::run(int argc, char **argv) {
+    if (!parseCli(argc, argv))
+        return 0;
+    for (Module *m : modules_)
+        if (auto rc = m->runCommand(options_))
+            return *rc;
+    if (!options_.projectDir.empty()) {
+        std::string err;
+        if (!loadProjectConfig(options_.projectDir, project_, &err))
+            throw std::runtime_error(err);
+        hasProject_ = true;
+    }
+    return options_.headless ? runHeadless() : runInteractive();
+}
+
+void Application::stopModules(AppContext &ctx) {
+    for (auto it = modules_.rbegin(); it != modules_.rend(); ++it)
+        (*it)->stop(ctx);
+}
+
+int Application::runHeadless() {
+    const AppOptions &o = options_;
+    const ProjectConfig *project = hasProject_ ? &project_ : nullptr;
+
+    VeraConfig cfg = vera_default_config();
+    cfg.width = o.width;
+    cfg.height = o.height;
+    cfg.gpu = o.gpu;
+    cfg.flags = VERA_DEFERRED | VERA_DAYLIGHT | VERA_RESIDENT;
+    if (o.rt)
+        cfg.flags |= VERA_ENABLE_RT;
+    cfg.scale_percent = o.scalePercent;
+    cfg.temporal = o.temporal;
+    for (Module *m : modules_)
+        m->configure(o, project, cfg);
+
+    vera::Renderer renderer(cfg);
+    FlyCamera camera;
+    AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
+    ctx.headless = true;
+    ctx.headlessEye = {o.eye[0], o.eye[1], o.eye[2]};
+    ctx.headlessTarget = {o.target[0], o.target[1], o.target[2]};
+    ctx.extent = {cfg.width, cfg.height};
+    for (Module *m : modules_)
+        m->start(ctx);
+
+    VeraFrame f = vera_default_frame();
+    if (cfg.scene)
+        f.work = VERA_WORLD;
+    f.effects = o.rt ? 15u : 0u;
+    f.capture = 1;
+    f.camera_cut = 1;
+    f.manual_camera = 1;
+    f.has_camera64 = 1;
+    for (int i = 0; i < 3; ++i) {
+        f.eye64[i] = ctx.headlessEye[i];
+        f.target64[i] = ctx.headlessTarget[i];
+        f.eye[i] = float(f.eye64[i]);
+        f.target[i] = float(f.target64[i]);
+    }
+    for (Module *m : modules_)
+        m->prepareFrame(ctx, f);
+
+    VeraTicket ticket = renderer.render(f);
+    VeraMetrics m = renderer.wait(ticket.value);
+
+    const size_t count = size_t(cfg.width) * cfg.height;
+    std::vector<uint32_t> pixels(count);
+    std::vector<float> depth(count);
+    if (!vera_read(renderer.get(), ticket.value, pixels.data(), depth.data(), count))
+        throw std::runtime_error(std::string("vera_read failed: ") + vera_error());
+
+    uint32_t nanDepth = 0, hits = 0;
+    for (float d : depth) {
+        if (!std::isfinite(d)) ++nanDepth;
+        else if (d < 0.9999f) ++hits;
+    }
+
+    writePpm(o.headlessOut, cfg.width, cfg.height, pixels);
+    std::printf("headless-render: preset='%s' %ux%u hits=%u/%zu nanDepth=%u gpu=%.2fms out='%s'\n",
+                ctx.label.c_str(), cfg.width, cfg.height, hits, count, nanDepth, m.gpu_ms, o.headlessOut.c_str());
+    stopModules(ctx);
+    return (nanDepth == 0 && hits > count / 20) ? 0 : 1;
+}
+
+int Application::runInteractive() {
+    const AppOptions &o = options_;
+    const ProjectConfig *project = hasProject_ ? &project_ : nullptr;
+
+    std::string title = project ? project->name + " — Vera Engine" : std::string("Vera Engine");
+    for (const Module *m : modules_) {
+        const std::string sub = m->windowSubtitle();
+        if (!sub.empty())
+            title += " — " + sub;
+    }
+    Window window(title, o.width, o.height);
+
+    VeraConfig cfg = vera_default_config();
+    cfg.width = window.pixelWidth();
+    cfg.height = window.pixelHeight();
+    cfg.gpu = o.gpu;
+    cfg.instance_extensions = window.instanceExtensions();
+    cfg.instance_extension_count = window.instanceExtensionCount();
+    cfg.flags = VERA_PRESENT | VERA_DEFERRED | VERA_DAYLIGHT | VERA_RESIDENT;
+    if (o.rt)
+        cfg.flags |= VERA_ENABLE_RT;
+    if (o.sparseRt) {
+        cfg.flags |= VERA_SPARSE_RT | VERA_SPARSE_2X4;
+        if (o.temporal == 0) cfg.temporal = 2;
+    } else {
+        cfg.temporal = o.temporal;
+    }
+    cfg.scale_percent = o.scalePercent;
+    for (Module *m : modules_)
+        m->configure(o, project, cfg);
+
+    vera::Renderer renderer(cfg);
+    VeraBackend gpu = renderer.backend();
+
+    Swapchain swapchain(window.handle(), gpu, cfg.width, cfg.height);
+    ImGuiOverlay overlay;
+    overlay.init(window.handle(), gpu, swapchain.format(), swapchain.minImageCount(), swapchain.imageCount());
+
+    FlyCamera camera;
+    AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
+    ctx.overlay = &overlay;
+    ctx.extent = swapchain.extent();
+    for (Module *m : modules_)
+        m->start(ctx);
+
+    bool skipNextMouseMotion = false;
+    auto lastFrameTime = Clock::now();
+    const auto startTime = lastFrameTime;
+    std::array<uint64_t, VERA_IN_FLIGHT> pendingTicket{};
+    uint32_t slot = 0;
+    ctx.fps = 60.0;
+    bool running = true;
+    uint64_t frameCount = 0;
+
+    auto setFlyMode = [&](bool on) {
+        ctx.flyMode = on;
+        window.setRelativeMouse(on);
+        if (on) skipNextMouseMotion = true;
+    };
+
+    while (running) {
+        const auto now = Clock::now();
+        const float dt = std::clamp(std::chrono::duration<float>(now - lastFrameTime).count(), 0.0005f, 0.1f);
+        lastFrameTime = now;
+        ctx.dt = double(dt);
+        ctx.fps = ctx.fps * 0.92 + (1.0 / double(dt)) * 0.08;
+
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            overlay.processEvent(e);
+            if (e.type == SDL_EVENT_QUIT) {
+                running = false;
+            } else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_ESCAPE) {
+                if (ctx.flyMode)
+                    setFlyMode(false);
+                else
+                    running = false;
+            } else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_TAB) {
+                setFlyMode(!ctx.flyMode);
+            } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
+                if (!overlay.wantCaptureMouse())
+                    setFlyMode(!ctx.flyMode);
+            } else if (e.type == SDL_EVENT_MOUSE_MOTION && ctx.flyMode) {
+                if (skipNextMouseMotion)
+                    skipNextMouseMotion = false;
+                else
+                    camera.look(double(e.motion.xrel), double(e.motion.yrel));
+            }
+            for (Module *m : modules_)
+                m->onEvent(e, ctx);
+        }
+
+        // Smooth WASD/QE/Shift fly camera
+        if (ctx.flyMode || !overlay.wantCaptureKeyboard()) {
+            const bool *keys = SDL_GetKeyboardState(nullptr);
+            FlyCamera::MoveInput in;
+            in.forward = keys[SDL_SCANCODE_W];
+            in.back = keys[SDL_SCANCODE_S];
+            in.right = keys[SDL_SCANCODE_D];
+            in.left = keys[SDL_SCANCODE_A];
+            in.up = keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_SPACE];
+            in.down = keys[SDL_SCANCODE_Q] || keys[SDL_SCANCODE_LCTRL];
+            in.fast = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+            camera.move(in, double(dt));
+        }
+
+        overlay.beginFrame();
+        for (Module *m : modules_)
+            m->update(ctx);
+        overlay.endFrame();
+
+        // Wait on previous frame in this slot
+        if (pendingTicket[slot]) {
+            VeraMetrics m = renderer.wait(pendingTicket[slot]);
+            ctx.gpuMs = m.gpu_ms;
+            pendingTicket[slot] = 0;
+        }
+
+        uint32_t imgIdx = 0;
+        if (!swapchain.acquire(slot, imgIdx))
+            continue;
+
+        const glm::dvec3 eye = camera.position;
+        const glm::dvec3 tgt = camera.target();
+
+        VeraFrame f = vera_default_frame();
+        if (cfg.scene)
+            f.work = VERA_WORLD;
+        f.effects = o.rt ? 15u : 0u;
+        f.seconds = std::chrono::duration<float>(now - startTime).count();
+        f.manual_camera = 1;
+        f.has_camera64 = 1;
+        for (int i = 0; i < 3; ++i) {
+            f.eye64[i] = eye[i];
+            f.target64[i] = tgt[i];
+            f.eye[i] = float(eye[i]);
+            f.target[i] = float(tgt[i]);
+        }
+        f.destination = swapchain.image(imgIdx);
+        f.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        f.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        f.wait_binary = swapchain.acquireSemaphore(slot);
+        f.signal_binary = overlay.readySemaphore(slot);
+        for (Module *m : modules_)
+            m->prepareFrame(ctx, f);
+
+        VeraTicket ticket = renderer.render(f);
+        pendingTicket[slot] = ticket.value;
+
+        overlay.submit(slot, swapchain.image(imgIdx), swapchain.view(imgIdx), swapchain.extent(),
+                       swapchain.presentSemaphore(imgIdx));
+        swapchain.present(imgIdx);
+
+        slot = (slot + 1u) % VERA_IN_FLIGHT;
+        if (o.maxFrames && ++frameCount >= o.maxFrames)
+            running = false;
+    }
+
+    // Drain Vera before modules release anything its worker threads may reference. The
+    // overlay, swapchain, renderer and window then tear down in reverse declaration order.
+    vkDeviceWaitIdle(gpu.device);
+    stopModules(ctx);
+    return 0;
+}
+
+} // namespace engine::core

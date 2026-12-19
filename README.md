@@ -1,6 +1,17 @@
-# Vera Engine (Milestone 1)
+# Vera Engine
 
-Standalone C++23 voxel RPG engine and live non-destructive **Biome Node Graph Editor**, linking Vera as a pure renderer library (\`libvera.so\`).
+General-purpose C++23 engine built on the Vera renderer (`libvera.so`). A small core runs the application, and optional modules add world types and tools. The stock build ships the voxel world module and the live non-destructive **Biome Node Graph Editor**.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `src/core` | Engine core: application shell and frame loop (`app`), module interface (`module.hpp`), window, swapchain, fly camera, ImGui overlay, project manifest, image output. No voxel or biome knowledge. |
+| `src/modules/voxel` | Voxel module: runs Vera's procedural voxel world and accepts a generator and palette from other modules. |
+| `src/modules/biome` | Biome module: compiles biome graphs into voxel generators and hosts the editor. Needs the voxel module. |
+| `src/graph`, `src/editor` | Biome graph library and its node editor (used by the biome module). |
+
+Modules are switched at configure time with `-DVERA_ENGINE_MODULE_VOXEL=ON|OFF` and `-DVERA_ENGINE_MODULE_BIOME=ON|OFF` (both default `ON`). A game can also link `engine_core` and register its own modules; see `src/main.cpp` and `engine::core::Module`.
 
 ## Build
 
@@ -31,6 +42,8 @@ cmake --build /run/media/tremor/meow/vera-engine/build -j\$(nproc)
 - **F8**: Toggle Vera RT Quality options
 - **Middle-Drag / Alt+Left-Drag**: Pan node graph canvas; **Scroll**: Zoom
 - **Right-Click Canvas**: Add node by category; **Right-Click Wire**: Disconnect link; **Delete**: Remove selected node
+
+`--frames N` quits the interactive app cleanly after N frames, which is handy for smoke tests.
 
 ## Tests
 
