@@ -74,6 +74,7 @@ void ObjectWorld::destroy(Entity e) {
 }
 
 void ObjectWorld::clear() {
+    environment = {};
     registry.clear();
     roots_.clear();
 }
@@ -193,7 +194,8 @@ std::string ObjectWorld::toJson() const {
         visit(visit, r);
 
     std::ostringstream os;
-    os << "{\n  \"version\": 1,\n  \"objects\": [";
+    os << "{\n  \"version\": 1,\n  \"environment\": {\"daylight\": " << (environment.daylight ? "true" : "false")
+       << "},\n  \"objects\": [";
     for (size_t k = 0; k < order.size(); ++k) {
         const Entity e = order[k];
         const Transform &t = registry.get<Transform>(e);
@@ -286,7 +288,10 @@ bool ObjectWorld::fromJson(const std::string &text, std::string *error) {
             ab.visible = boolOr(a->get("visible"), true);
         }
     }
+    if (const json::Value *env = root.get("environment"); env && env->type == json::Value::Object)
+        loaded.environment.daylight = boolOr(env->get("daylight"), true);
     loaded.updateWorldTransforms();
+    environment = loaded.environment;
     registry = std::move(loaded.registry);
     roots_ = std::move(loaded.roots_);
     return true;

@@ -235,6 +235,14 @@ void ObjectsModule::drawEditor(core::AppContext &ctx) {
         ImGui::SameLine();
         if (ImGui::RadioButton("Scale (3)", gizmoOp_ == GizmoOp::Scale)) gizmoOp_ = GizmoOp::Scale;
         ImGui::Checkbox("Gizmo in object space", &gizmoLocal_);
+#ifdef VERA_ENGINE_HAS_LIGHT_ENVIRONMENT
+        if (lightsAvailable_) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Daylight", &world_.environment.daylight);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Keep the sun and sky. Untick for night, lit by point lights only.");
+        }
+#endif
 
         ImGui::SetNextItemWidth(-104.0f);
         ImGui::InputText("##path", pathBuf_, sizeof(pathBuf_));

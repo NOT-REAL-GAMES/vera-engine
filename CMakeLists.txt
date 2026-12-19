@@ -193,6 +193,17 @@ add_library(biome_graph STATIC
 target_link_libraries(biome_graph PUBLIC engine_base vera::vera Threads::Threads)
 target_compile_options(biome_graph PRIVATE -Wall -Wextra)
 
+# Newer Vera builds can light voxel worlds, keep daylight alongside point lights and
+# report the route camera. Use those calls when this Vera has them.
+file(STRINGS "${VERA_SRC_DIR}/include/vera/vera.h" _vera_light_env REGEX "vera_set_daylight")
+if(_vera_light_env)
+    set(VERA_HAS_LIGHT_ENVIRONMENT ON)
+    message(STATUS "Vera: point lights with daylight, voxel lights and route camera available")
+else()
+    set(VERA_HAS_LIGHT_ENVIRONMENT OFF)
+    message(STATUS "Vera: older light API (no daylight with point lights, no voxel lights)")
+endif()
+
 # Stock engine executable: the core plus the modules enabled above
 add_executable(vera-engine src/main.cpp)
 target_link_libraries(vera-engine PRIVATE engine_core)
@@ -213,6 +224,9 @@ if(VERA_ENGINE_MODULE_OBJECTS)
     target_sources(vera-engine PRIVATE src/modules/objects/objects_module.cpp src/modules/objects/objects_editor.cpp)
     target_link_libraries(vera-engine PRIVATE engine_objects engine_imguizmo)
     target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_OBJECTS)
+endif()
+if(VERA_HAS_LIGHT_ENVIRONMENT)
+    target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_HAS_LIGHT_ENVIRONMENT)
 endif()
 set_target_properties(vera-engine PROPERTIES
     BUILD_RPATH "${VERA_LIB_DIR}"

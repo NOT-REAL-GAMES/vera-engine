@@ -102,11 +102,20 @@ void SceneModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
 void SceneModule::update(core::AppContext &ctx) {
     if (!active_)
         return;
-    // Taking the fly camera leaves the route. Vera does not report the route pose,
-    // so the fly camera resumes from where it last was.
+    // Taking the fly camera leaves the route.
     if (ctx.flyMode)
         followRoute_ = false;
     ctx.rendererCamera = followRoute_;
+#ifdef VERA_ENGINE_HAS_LIGHT_ENVIRONMENT
+    // Mirror the route pose into the fly camera, so overlays line up with the image and
+    // leaving the route carries on from where it was. Scenes without a readable route
+    // keep the overlays hidden instead.
+    VeraCamera route{};
+    if (followRoute_ && vera_route_camera(ctx.renderer.get(), float(ctx.seconds), &route)) {
+        ctx.camera.lookAt({route.eye[0], route.eye[1], route.eye[2]}, {route.target[0], route.target[1], route.target[2]});
+        ctx.rendererCamera = false;
+    }
+#endif
     if (showPanel_)
         drawPanel(ctx);
 }

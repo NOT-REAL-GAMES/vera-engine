@@ -58,6 +58,9 @@ struct ArgCursor {
 // How the renderer is created. Modules fill this in configure().
 struct RendererSetup {
     VeraConfig config{};
+    // Flags to add when the scene can take them. If the renderer refuses to start with
+    // them, it is created again without. AppContext::rendererFlags tells which applied.
+    uint32_t optionalFlags = 0;
     // Only for streamed scenes (USD or a version 3 cache); leave empty otherwise.
     std::string sceneCache;
     std::string camera;
@@ -71,6 +74,7 @@ struct AppContext {
     FlyCamera &camera;
     ImGuiOverlay *overlay = nullptr; // null in headless mode
     bool headless = false;
+    uint32_t rendererFlags = 0; // VeraFlags the renderer was actually created with
 
     // Short description of what is on screen, used in logs. Set by modules in start().
     std::string label = "scene";

@@ -59,9 +59,12 @@ Every scene has a set of game objects, edited in the **Hierarchy** and **Inspect
 - **Gizmo**: the selected object gets a move (**1**), rotate (**2**) or scale (**3**) gizmo in the viewport.
 - **Save / Load** writes the objects as JSON. `--objects FILE.json` picks the file; with `--project` the default is `<worlds_dir>/objects.json`, loaded at startup when present.
 
-Renderer limits to know about:
+Point lights and the renderer:
 
-- Point lights need a mesh scene with ray tracing (`--rt 1`), and Vera decides this at startup: it is switched on when the loaded objects file contains a light or with `--point-lights`. A mesh scene lit by point lights has no daylight. Some packs cannot use this mode at all, and voxel worlds do not support point lights yet.
+- Point lights need ray tracing (`--rt 1`). They work in mesh scenes and in voxel worlds, and are positioned in world metres.
+- The **Daylight** box in the Hierarchy panel keeps the sun and sky alongside the lights. Untick it for night, where the point lights dominate. The setting is saved with the objects.
+- Vera decides at startup whether a scene can take point lights, so the engine asks for them on every ray traced scene. A scene that cannot take them with the current settings (for example `route.vera` with `--sparse-rt`) starts without, and the Inspector says so. `--no-point-lights` never asks; `--point-lights` fails at startup instead of falling back.
+- These need a Vera build that has `vera_set_daylight` (CMake reports which it found). With an older Vera, point lights replace daylight in mesh scenes, are unavailable in voxel worlds, and are only switched on when the objects file contains a light or with `--point-lights`.
 - New meshes cannot be added while running. Vera loads one scene per session, so objects you add are empties and lights; meshes come from the `--scene` file.
 
 ## Controls
@@ -73,7 +76,7 @@ Renderer limits to know about:
 - **Middle-Drag / Alt+Left-Drag**: Pan node graph canvas; **Scroll**: Zoom
 - **Right-Click Canvas**: Add node by category; **Right-Click Wire**: Disconnect link; **Delete**: Remove selected node
 
-`--frames N` quits the interactive app cleanly after N frames, which is handy for smoke tests.
+`--frames N` quits the interactive app cleanly after N frames and prints the average GPU time of the second half, which is handy for smoke tests and quick timing.
 
 ## Tests
 

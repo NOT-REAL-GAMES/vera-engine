@@ -35,6 +35,7 @@ class ObjectsModule final : public core::Module {
     ObjectWorld world_;
     std::string fileArg_;   // --objects
     bool forceLights_ = false; // --point-lights
+    bool noLights_ = false;    // --no-point-lights
     bool lightsAvailable_ = false;
     std::string lightsBlockedReason_;
     uint32_t actorCount_ = 0;
@@ -44,6 +45,7 @@ class ObjectsModule final : public core::Module {
     std::vector<std::array<float, 16>> sentActorMatrix_;
     std::vector<uint8_t> sentActorVisible_;
     std::vector<VeraPointLight> sentLights_;
+    int sentDaylight_ = -1; // -1 = not sent yet
 
     // Editor state
     bool showPanels_ = true;
