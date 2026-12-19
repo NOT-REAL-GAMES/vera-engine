@@ -58,9 +58,15 @@ struct ActorBinding {
     bool visible = true;
 };
 
+// Scene-wide lighting settings saved with the objects.
+struct Environment {
+    bool daylight = true; // keep the sun and sky when point lights are in use
+};
+
 class ObjectWorld {
   public:
     entt::registry registry;
+    Environment environment;
 
     // Create an object under parent (or at the root). Its transform starts at identity.
     Entity create(const std::string &name, Entity parent = kNoEntity);

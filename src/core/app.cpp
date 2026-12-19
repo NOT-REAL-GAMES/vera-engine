@@ -15,11 +15,39 @@ namespace engine::core {
 namespace {
 using Clock = std::chrono::steady_clock;
 
-vera::Renderer makeRenderer(const RendererSetup &s) {
+vera::Renderer createRenderer(const RendererSetup &s) {
     if (s.sceneCache.empty() && s.camera.empty())
         return vera::Renderer(s.config);
     return vera::Renderer(s.config, s.sceneCache.empty() ? nullptr : s.sceneCache.c_str(),
                           s.camera.empty() ? nullptr : s.camera.c_str());
+}
+
+// Creates the renderer, first with the optional flags and, if the scene refuses them,
+// again without. When ray tracing is only on by default (allowRtFallback) and the
+// renderer still cannot start, it is created once more without ray tracing.
+// On return setup.config.flags holds the flags that were used.
+vera::Renderer makeRenderer(RendererSetup &setup, bool allowRtFallback) {
+    const uint32_t extra = setup.optionalFlags & ~setup.config.flags;
+    if (extra) {
+        RendererSetup with = setup;
+        with.config.flags |= extra;
+        try {
+            vera::Renderer r = createRenderer(with);
+            setup.config.flags = with.config.flags;
+            return r;
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "vera-engine: optional renderer features unavailable for this scene (%s)\n", e.what());
+        }
+    }
+    if (allowRtFallback && (setup.config.flags & VERA_ENABLE_RT)) {
+        try {
+            return createRenderer(setup);
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "vera-engine: ray tracing unavailable, starting without it (%s)\n", e.what());
+            setup.config.flags &= ~uint32_t(VERA_ENABLE_RT);
+        }
+    }
+    return createRenderer(setup);
 }
 
 bool parseVec3d(const char *s, double out[3]) {
@@ -35,7 +63,7 @@ void Application::printHelp() const {
         "  --gpu N                      Vulkan GPU index (default 0)\n"
         "  --project DIR                Load game project DIR/project.json\n"
         "  --seed N                     World seed (default 1337)\n"
-        "  --rt 0|1                     Enable ray tracing (default 0)\n"
+        "  --rt 0|1                     Ray tracing (default 1; falls back to 0 when the GPU or scene cannot)\n"
         "  --sparse-rt                  Enable sparse RT + temporal KRU\n"
         "  --scale N --temporal 0..4    Resolution scale & KRU mode\n"
         "  --frames N                   Quit after N interactive frames (smoke tests)\n"
@@ -57,8 +85,8 @@ bool Application::parseCli(int argc, char **argv) {
         else if (a == "--height") o.height = uint32_t(std::stoul(c.next()));
         else if (a == "--gpu") o.gpu = uint32_t(std::stoul(c.next()));
         else if (a == "--seed") o.seed = std::stoull(c.next());
-        else if (a == "--rt") o.rt = uint32_t(std::stoul(c.next()));
-        else if (a == "--sparse-rt") { o.sparseRt = true; o.rt = 1; }
+        else if (a == "--rt") { o.rt = uint32_t(std::stoul(c.next())); o.rtExplicit = true; }
+        else if (a == "--sparse-rt") { o.sparseRt = true; o.rt = 1; o.rtExplicit = true; }
         else if (a == "--scale") o.scalePercent = uint32_t(std::stoul(c.next()));
         else if (a == "--temporal") o.temporal = uint32_t(std::stoul(c.next()));
         else if (a == "--project") o.projectDir = c.next();
@@ -132,10 +160,12 @@ int Application::runHeadless() {
     for (Module *m : modules_)
         m->configure(o, project, setup);
 
-    vera::Renderer renderer = makeRenderer(setup);
+    vera::Renderer renderer = makeRenderer(setup, !o.rtExplicit);
+    options_.rt = (cfg.flags & VERA_ENABLE_RT) ? 1u : 0u;
     FlyCamera camera;
     AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
     ctx.headless = true;
+    ctx.rendererFlags = cfg.flags;
     ctx.headlessEye = {o.eye[0], o.eye[1], o.eye[2]};
     ctx.headlessTarget = {o.target[0], o.target[1], o.target[2]};
     ctx.extent = {cfg.width, cfg.height};
@@ -209,7 +239,8 @@ int Application::runInteractive() {
     for (Module *m : modules_)
         m->configure(o, project, setup);
 
-    vera::Renderer renderer = makeRenderer(setup);
+    vera::Renderer renderer = makeRenderer(setup, !o.rtExplicit);
+    options_.rt = (cfg.flags & VERA_ENABLE_RT) ? 1u : 0u;
     VeraBackend gpu = renderer.backend();
 
     Swapchain swapchain(window.handle(), gpu, cfg.width, cfg.height);
@@ -219,6 +250,7 @@ int Application::runInteractive() {
     FlyCamera camera;
     AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
     ctx.overlay = &overlay;
+    ctx.rendererFlags = cfg.flags;
     ctx.extent = swapchain.extent();
     for (Module *m : modules_)
         m->start(ctx);
@@ -237,6 +269,8 @@ int Application::runInteractive() {
     ctx.fps = 60.0;
     bool running = true;
     uint64_t frameCount = 0;
+    double gpuMsSum = 0.0;
+    uint64_t gpuMsCount = 0;
 
     auto setFlyMode = [&](bool on) {
         ctx.flyMode = on;
@@ -301,6 +335,11 @@ int Application::runInteractive() {
         if (pendingTicket[slot]) {
             VeraMetrics m = renderer.wait(pendingTicket[slot]);
             ctx.gpuMs = m.gpu_ms;
+            // Average over the second half of a --frames run, once the renderer has settled.
+            if (o.maxFrames && frameCount >= o.maxFrames / 2) {
+                gpuMsSum += m.gpu_ms;
+                ++gpuMsCount;
+            }
             pendingTicket[slot] = 0;
         }
 
@@ -343,6 +382,9 @@ int Application::runInteractive() {
         if (o.maxFrames && ++frameCount >= o.maxFrames)
             running = false;
     }
+    if (o.maxFrames && gpuMsCount)
+        std::printf("vera-engine: %llu frames, average GPU time %.2f ms\n", static_cast<unsigned long long>(frameCount),
+                    gpuMsSum / double(gpuMsCount));
 
     // Drain Vera before modules release anything its worker threads may reference. The
     // overlay, swapchain, renderer and window then tear down in reverse declaration order.

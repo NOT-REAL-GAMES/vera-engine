@@ -25,6 +25,7 @@ bool ObjectsModule::parseArg(core::ArgCursor &c) {
     const std::string a = c.current();
     if (a == "--objects") fileArg_ = c.next();
     else if (a == "--point-lights") forceLights_ = true;
+    else if (a == "--no-point-lights") noLights_ = true;
     else return false;
     return true;
 }
@@ -32,8 +33,8 @@ bool ObjectsModule::parseArg(core::ArgCursor &c) {
 std::string ObjectsModule::helpText() const {
     return "  --objects FILE.json          Load game objects (hierarchy, transforms, lights) from FILE and save there\n"
            "                               Default with --project: <worlds_dir>/objects.json when it exists\n"
-           "  --point-lights               Light the scene with point light objects (needs --rt 1). Mesh scenes\n"
-           "                               then lose their daylight. On automatically when FILE contains lights\n";
+           "  --point-lights               Require point light support and fail to start if the scene cannot provide it\n"
+           "  --no-point-lights            Never enable point lights (saves a little frame time with ray tracing)\n";
 }
 
 void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConfig *project, core::RendererSetup &setup) {
@@ -58,24 +59,38 @@ void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConf
                     file.string().c_str());
     }
 
-    // Vera fixes its lighting model when it is created. With point lights on, mesh scenes
-    // are lit only by those lights (no daylight), and some scenes cannot use the mode at
-    // all, so it is switched on only when asked for or when the loaded objects need it.
     VeraConfig &cfg = setup.config;
-    const bool wanted = forceLights_ || !world_.registry.view<PointLight>().empty();
-    // Vera's voxel world crashes when given point lights, so they are mesh-scene only for now.
-    const bool voxelScene = cfg.scene != nullptr && std::strncmp(cfg.scene, "voxels", 6) == 0;
-    lightsAvailable_ = wanted && cfg.scene != nullptr && !voxelScene && (cfg.flags & VERA_ENABLE_RT) != 0;
-    if (lightsAvailable_)
-        cfg.flags |= VERA_POINT_LIGHTS;
+    const bool rayTraced = cfg.scene != nullptr && (cfg.flags & VERA_ENABLE_RT) != 0;
+    const bool hasLights = !world_.registry.view<PointLight>().empty();
     lightsBlockedReason_.clear();
+#ifdef VERA_ENGINE_HAS_LIGHT_ENVIRONMENT
+    // Vera decides at creation whether point lights can be used, so ask for them on
+    // every ray traced scene. That lets a light added later simply work. Daylight is
+    // kept through vera_set_daylight, and a scene that cannot take lights starts without.
+    if (noLights_)
+        lightsBlockedReason_ = "Point lights were switched off with --no-point-lights.";
+    else if (!rayTraced)
+        lightsBlockedReason_ = "Point lights need ray tracing, which is switched off (--rt 0).";
+    else if (forceLights_)
+        cfg.flags |= VERA_POINT_LIGHTS;
+    else
+        setup.optionalFlags |= VERA_POINT_LIGHTS;
+#else
+    // This Vera replaces daylight with point lights in mesh scenes and cannot light
+    // voxel worlds, so lights are only switched on when asked for or when the loaded
+    // objects need them.
+    const bool voxelScene = cfg.scene != nullptr && std::strncmp(cfg.scene, "voxels", 6) == 0;
     if (voxelScene)
-        lightsBlockedReason_ = "The renderer does not support point lights in voxel worlds yet.";
-    else if (!lightsAvailable_)
+        lightsBlockedReason_ = "This build of the renderer does not support point lights in voxel worlds.";
+    else if (noLights_)
+        lightsBlockedReason_ = "Point lights were switched off with --no-point-lights.";
+    else if (!rayTraced || !(forceLights_ || hasLights))
         lightsBlockedReason_ = "Not rendered in this session. Save, then start again with --rt 1 (or pass --point-lights).";
-    if (wanted && !lightsAvailable_)
-        std::fprintf(stderr, "vera-engine: point lights will not be rendered: %s\n",
-                     voxelScene ? "not supported in voxel worlds yet" : "they need a mesh scene and ray tracing (--rt 1)");
+    else
+        cfg.flags |= VERA_POINT_LIGHTS;
+#endif
+    if (hasLights && !lightsBlockedReason_.empty())
+        std::fprintf(stderr, "vera-engine: point lights will not be rendered. %s\n", lightsBlockedReason_.c_str());
 }
 
 void ObjectsModule::start(core::AppContext &ctx) {
@@ -86,6 +101,10 @@ void ObjectsModule::start(core::AppContext &ctx) {
     sentActorMatrix_.assign(actorCount_, kIdentity);
     sentActorVisible_.assign(actorCount_, 1);
     adoptSceneActors(ctx);
+
+    lightsAvailable_ = (ctx.rendererFlags & VERA_POINT_LIGHTS) != 0;
+    if (!lightsAvailable_ && lightsBlockedReason_.empty())
+        lightsBlockedReason_ = "This scene cannot be lit by point lights with the current render settings.";
 }
 
 // Make sure every actor of the renderer's scene is driven by exactly one object, and
@@ -181,6 +200,13 @@ void ObjectsModule::syncToRenderer(core::AppContext &ctx) {
 
     if (!lightsAvailable_)
         return;
+#ifdef VERA_ENGINE_HAS_LIGHT_ENVIRONMENT
+    // Sun and sky on or off. Mesh packs start at night, so this is always sent once.
+    if (sentDaylight_ != int(world_.environment.daylight)) {
+        ctx.renderer.setDaylight(world_.environment.daylight);
+        sentDaylight_ = int(world_.environment.daylight);
+    }
+#endif
     std::vector<VeraPointLight> lights;
     for (auto [e, light, wt] : world_.registry.view<PointLight, WorldTransform>().each()) {
         if (!light.enabled || light.intensity <= 0.0f || light.radius <= 0.0f)

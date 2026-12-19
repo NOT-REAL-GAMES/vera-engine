@@ -50,11 +50,13 @@ int main() {
         w.registry.emplace<PointLight>(leaf, glm::vec3(1.0f, 0.5f, 0.25f), 12.5f, 7.0f, false);
         w.registry.emplace<ActorBinding>(child, 3u, false);
         w.registry.get<Name>(leaf).value = "Lamp \"A\"";
+        w.environment.daylight = false;
         const std::string text = w.toJson();
         ObjectWorld r;
         std::string err;
         require(r.fromJson(text, &err), ("round trip parse: " + err).c_str());
         require(r.roots().size() == 1, "round trip roots");
+        require(!r.environment.daylight, "round trip environment");
         const Entity rRoot = r.roots()[0];
         require(r.childrenOf(rRoot).size() == 2, "round trip children");
         const Entity rChild = r.childrenOf(rRoot)[0], rLeaf = r.childrenOf(rRoot)[1];

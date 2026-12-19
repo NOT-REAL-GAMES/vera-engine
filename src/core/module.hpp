@@ -20,7 +20,8 @@ struct AppOptions {
     uint32_t height = 900;
     uint32_t gpu = 0;
     uint64_t seed = 1337;
-    uint32_t rt = 0;
+    uint32_t rt = 1;         // ray tracing, on unless --rt 0
+    bool rtExplicit = false; // --rt or --sparse-rt was given, so do not fall back
     bool sparseRt = false;
     uint32_t scalePercent = 100;
     uint32_t temporal = 0;
@@ -58,6 +59,9 @@ struct ArgCursor {
 // How the renderer is created. Modules fill this in configure().
 struct RendererSetup {
     VeraConfig config{};
+    // Flags to add when the scene can take them. If the renderer refuses to start with
+    // them, it is created again without. AppContext::rendererFlags tells which applied.
+    uint32_t optionalFlags = 0;
     // Only for streamed scenes (USD or a version 3 cache); leave empty otherwise.
     std::string sceneCache;
     std::string camera;
@@ -71,6 +75,7 @@ struct AppContext {
     FlyCamera &camera;
     ImGuiOverlay *overlay = nullptr; // null in headless mode
     bool headless = false;
+    uint32_t rendererFlags = 0; // VeraFlags the renderer was actually created with
 
     // Short description of what is on screen, used in logs. Set by modules in start().
     std::string label = "scene";
