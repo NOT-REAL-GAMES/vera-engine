@@ -93,6 +93,18 @@ int Application::run(int argc, char **argv) {
         if (!loadProjectConfig(options_.projectDir, project_, &err))
             throw std::runtime_error(err);
         hasProject_ = true;
+        // A manifest with a "modules" list switches off the modules it leaves out,
+        // and must not name one this build does not have.
+        if (project_.hasModuleList) {
+            for (const std::string &want : project_.modules) {
+                bool built = false;
+                for (const Module *m : modules_)
+                    built = built || want == m->name();
+                if (!built)
+                    throw std::runtime_error("project.json: module '" + want + "' is not part of this engine build");
+            }
+            std::erase_if(modules_, [&](const Module *m) { return !project_.usesModule(m->name()); });
+        }
     }
     return options_.headless ? runHeadless() : runInteractive();
 }

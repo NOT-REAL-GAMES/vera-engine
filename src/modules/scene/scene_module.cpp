@@ -28,6 +28,9 @@ std::string SceneModule::windowSubtitle() const {
 }
 
 void SceneModule::configure(const core::AppOptions &, const core::ProjectConfig *project, core::RendererSetup &setup) {
+    // --scene, else the project's default_scene.
+    if (scenePath_.empty() && project && !project->defaultScene.empty())
+        scenePath_ = project->defaultScenePath().string();
     active_ = !scenePath_.empty() && setup.config.scene == nullptr;
     if (!active_)
         return;
@@ -38,7 +41,7 @@ void SceneModule::configure(const core::AppOptions &, const core::ProjectConfig 
             scenePath_ = rel.string();
     }
     if (!std::filesystem::exists(scenePath_))
-        throw std::runtime_error("--scene: file not found '" + scenePath_ + "'");
+        throw std::runtime_error("scene file not found '" + scenePath_ + "'");
     setup.config.scene = scenePath_.c_str();
     setup.sceneCache = cachePath_;
     setup.camera = cameraName_;

@@ -79,6 +79,15 @@ ctest --test-dir /run/media/tremor/meow/vera-engine/build --output-on-failure
 }
 ```
 
+Version 2 manifests may also choose engine modules and a startup mesh scene:
+
+```json
+{ "name": "MeshGame", "version": 2, "modules": ["scene"], "default_scene": "assets/town.glb" }
+```
+
+- `modules` lists the engine modules the project uses (`scene`, `voxel`, `biome`). Modules left out are switched off, and naming one the build lacks is an error. Without a `modules` list every built module is available, so version 1 manifests keep working unchanged.
+- `default_scene` opens that mesh scene at startup, as `--scene` would. It takes the place of the voxel world.
+
 - Startup graph priority: ```--graph <file>``` > ```--preset <name>``` (explicit) > ```default_biome``` > ```alpine```.
 - The editor toolbar shows the project name and a **Project Biomes** selector (with **Refresh**) listing every ```.json``` in ```<dir>/<biomes_dir>```; picking one loads it and triggers a live Vera rebuild. Save/Load default into ```<dir>/<biomes_dir>/```.
 - ```--headless-render <target> <out.ppm>``` accepts ```project``` (the project default biome), a ```.json``` path (also project-relative), or a preset name.
