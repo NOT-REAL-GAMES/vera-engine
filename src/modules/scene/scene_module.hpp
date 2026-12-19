@@ -32,7 +32,8 @@ class SceneModule final : public core::Module {
         bool loop = true;
     };
 
-    std::string scenePath_;
+    std::string cliScenePath_; // --scene
+    std::string scenePath_;    // the scene in use: an editor choice, --scene, or default_scene
     std::string cameraName_;
     std::string cachePath_;
     bool active_ = false;

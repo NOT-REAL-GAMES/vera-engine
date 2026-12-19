@@ -34,6 +34,7 @@ class ObjectsModule final : public core::Module {
 
     ObjectWorld world_;
     std::string fileArg_;   // --objects
+    bool loadedAtStartup_ = false;
     bool forceLights_ = false; // --point-lights
     bool noLights_ = false;    // --no-point-lights
     bool lightsAvailable_ = false;

@@ -1,4 +1,7 @@
 #include "core/app.hpp"
+#ifdef VERA_ENGINE_MODULE_ASSETS
+#include "modules/assets/assets_module.hpp"
+#endif
 #ifdef VERA_ENGINE_MODULE_SCENE
 #include "modules/scene/scene_module.hpp"
 #endif
@@ -23,6 +26,11 @@ int main(int argc, char **argv) {
         engine::core::Application app;
         // Order matters: the scene module claims the renderer's scene when --scene is
         // given, and the voxel world stands down.
+#ifdef VERA_ENGINE_MODULE_ASSETS
+        // Before the scene module, so --import can choose the scene.
+        engine::assets::AssetsModule assets;
+        app.addModule(assets);
+#endif
 #ifdef VERA_ENGINE_MODULE_SCENE
         engine::scene::SceneModule scene;
         app.addModule(scene);

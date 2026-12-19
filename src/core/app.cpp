@@ -134,7 +134,15 @@ int Application::run(int argc, char **argv) {
             std::erase_if(modules_, [&](const Module *m) { return !project_.usesModule(m->name()); });
         }
     }
-    return options_.headless ? runHeadless() : runInteractive();
+    if (options_.headless)
+        return runHeadless();
+    // Opening another scene from the editor ends the session and starts a new one.
+    int rc = 0;
+    do {
+        restart_ = false;
+        rc = runInteractive();
+    } while (restart_ && rc == 0);
+    return rc;
 }
 
 void Application::stopModules(AppContext &ctx) {
@@ -157,6 +165,7 @@ int Application::runHeadless() {
         cfg.flags |= VERA_ENABLE_RT;
     cfg.scale_percent = o.scalePercent;
     cfg.temporal = o.temporal;
+    setup.sceneOverride = sceneOverride_;
     for (Module *m : modules_)
         m->configure(o, project, setup);
 
@@ -166,6 +175,7 @@ int Application::runHeadless() {
     AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
     ctx.headless = true;
     ctx.rendererFlags = cfg.flags;
+    ctx.sceneSpec = cfg.scene ? cfg.scene : "";
     ctx.headlessEye = {o.eye[0], o.eye[1], o.eye[2]};
     ctx.headlessTarget = {o.target[0], o.target[1], o.target[2]};
     ctx.extent = {cfg.width, cfg.height};
@@ -236,6 +246,7 @@ int Application::runInteractive() {
         cfg.temporal = o.temporal;
     }
     cfg.scale_percent = o.scalePercent;
+    setup.sceneOverride = sceneOverride_;
     for (Module *m : modules_)
         m->configure(o, project, setup);
 
@@ -251,6 +262,7 @@ int Application::runInteractive() {
     AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
     ctx.overlay = &overlay;
     ctx.rendererFlags = cfg.flags;
+    ctx.sceneSpec = cfg.scene ? cfg.scene : "";
     ctx.extent = swapchain.extent();
     for (Module *m : modules_)
         m->start(ctx);
@@ -330,6 +342,12 @@ int Application::runInteractive() {
         for (Module *m : modules_)
             m->update(ctx);
         overlay.endFrame();
+
+        if (ctx.sceneChangeRequested) {
+            sceneOverride_ = ctx.requestedScene;
+            restart_ = true;
+            running = false;
+        }
 
         // Wait on previous frame in this slot
         if (pendingTicket[slot]) {

@@ -62,6 +62,10 @@ struct RendererSetup {
     // Flags to add when the scene can take them. If the renderer refuses to start with
     // them, it is created again without. AppContext::rendererFlags tells which applied.
     uint32_t optionalFlags = 0;
+    // Set when something other than the command line chose the mesh scene: the editor
+    // switching scenes, or an import. Holds the scene file, or an empty string for
+    // "no mesh scene". The scene module uses it in place of --scene and default_scene.
+    std::optional<std::string> sceneOverride;
     // Only for streamed scenes (USD or a version 3 cache); leave empty otherwise.
     std::string sceneCache;
     std::string camera;
@@ -99,6 +103,18 @@ struct AppContext {
     // project with `camera` should hide while it is set.
     bool rendererCamera = false;
     VkExtent2D extent{};
+
+    // The renderer's scene: a mesh scene file, "voxels:<seed>", or empty for none.
+    std::string sceneSpec;
+    // Ask the application to open another mesh scene, or with an empty path to close
+    // the current one. Vera loads one scene per renderer, so the application stops the
+    // modules, makes a new renderer and starts them again. Interactive only.
+    void requestScene(std::string path) {
+        sceneChangeRequested = true;
+        requestedScene = std::move(path);
+    }
+    bool sceneChangeRequested = false;
+    std::string requestedScene;
 };
 
 // An optional engine feature (voxel worlds, biome graphs, mesh scenes, ...). The

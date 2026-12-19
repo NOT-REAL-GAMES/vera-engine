@@ -77,6 +77,60 @@ bool parseProjectConfigJson(const std::string &json, ProjectConfig &out, std::st
     return true;
 }
 
+std::string withDefaultScene(const std::string &manifest, const std::string &scene) {
+    const std::string value = json::quote(scene);
+    // Replace the value of an existing key.
+    const std::string key = "\"default_scene\"";
+    if (size_t k = manifest.find(key); k != std::string::npos) {
+        size_t i = manifest.find(':', k + key.size());
+        if (i != std::string::npos) {
+            i = manifest.find('"', i);
+            if (i != std::string::npos) {
+                size_t j = i + 1;
+                while (j < manifest.size() && manifest[j] != '"')
+                    j += (manifest[j] == '\\') ? 2 : 1;
+                if (j < manifest.size())
+                    return manifest.substr(0, i) + value + manifest.substr(j + 1);
+            }
+        }
+    }
+    // Otherwise add it as the first member.
+    const size_t brace = manifest.find('{');
+    if (brace == std::string::npos)
+        return manifest;
+    size_t next = manifest.find_first_not_of(" \t\r\n", brace + 1);
+    const bool emptyObject = next != std::string::npos && manifest[next] == '}';
+    return manifest.substr(0, brace + 1) + "\n  " + key + ": " + value + (emptyObject ? "\n" : ",") +
+           manifest.substr(brace + 1);
+}
+
+bool setProjectDefaultScene(const std::filesystem::path &projectDir, const std::string &scene, std::string *error) {
+    const std::filesystem::path manifest = projectDir / "project.json";
+    std::ifstream ifs(manifest, std::ios::binary);
+    if (!ifs) {
+        if (error) *error = "cannot read '" + manifest.string() + "'";
+        return false;
+    }
+    std::stringstream ss;
+    ss << ifs.rdbuf();
+    ifs.close();
+    const std::string edited = withDefaultScene(ss.str(), scene);
+    // Never write a manifest that would not load again.
+    ProjectConfig check;
+    std::string err;
+    if (!parseProjectConfigJson(edited, check, &err) || check.defaultScene != scene) {
+        if (error) *error = "could not update '" + manifest.string() + "'" + (err.empty() ? "" : ": " + err);
+        return false;
+    }
+    std::ofstream ofs(manifest, std::ios::binary | std::ios::trunc);
+    ofs << edited;
+    if (!ofs) {
+        if (error) *error = "cannot write '" + manifest.string() + "'";
+        return false;
+    }
+    return true;
+}
+
 bool loadProjectConfig(const std::filesystem::path &projectDir, ProjectConfig &out, std::string *error) {
     namespace fs = std::filesystem;
     std::error_code ec;

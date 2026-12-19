@@ -1,3 +1,4 @@
+#include "core/asset_import.hpp"
 #include "graph/biome_compiler.hpp"
 #include "graph/biome_graph.hpp"
 #include "graph/biome_json.hpp"
@@ -16,6 +17,10 @@ namespace {
 
 void require(bool cond, const char *msg) {
     if (!cond) throw std::runtime_error(msg);
+}
+
+void require(bool cond, const std::string &msg) {
+    require(cond, msg.c_str());
 }
 
 void testCycleRejection() {
@@ -288,6 +293,51 @@ void testProjectConfig() {
     std::printf("testProjectConfig: PASSED (biomes listed=%zu)\n", biomes.size());
 }
 
+void testDefaultSceneEditAndImport() {
+    using namespace engine::core;
+    namespace fs = std::filesystem;
+    // Editing default_scene keeps the rest of the manifest and still parses.
+    const std::string manifest = "{\n  \"name\": \"Demo\",\n  \"assets_dir\": \"assets\"\n}\n";
+    ProjectConfig cfg;
+    std::string err;
+    const std::string added = withDefaultScene(manifest, "assets/town.vera");
+    require(parseProjectConfigJson(added, cfg, &err), "Manifest with added default_scene should parse: " + err);
+    require(cfg.defaultScene == "assets/town.vera" && cfg.name == "Demo", "default_scene should be added");
+    const std::string replaced = withDefaultScene(added, "assets/a \"b\".vera");
+    cfg = {};
+    require(parseProjectConfigJson(replaced, cfg, &err), "Manifest with replaced default_scene should parse: " + err);
+    require(cfg.defaultScene == "assets/a \"b\".vera" && cfg.name == "Demo", "default_scene should be replaced");
+    cfg = {};
+    require(parseProjectConfigJson(withDefaultScene(replaced, ""), cfg, &err) && cfg.defaultScene.empty(),
+            "default_scene should clear");
+    cfg = {};
+    require(parseProjectConfigJson(withDefaultScene("{}", "x.vera"), cfg, &err) && cfg.defaultScene == "x.vera",
+            "default_scene should be added to an empty manifest");
+
+    // On disk, and importing a pack copies it into the project's assets folder.
+    const fs::path root = fs::temp_directory_path() / "vera_engine_import_test";
+    fs::remove_all(root);
+    fs::create_directories(root / "outside");
+    { std::ofstream(root / "project.json") << manifest; }
+    { std::ofstream(root / "outside" / "model.vera", std::ios::binary) << "pack-bytes"; }
+    require(setProjectDefaultScene(root, "assets/model.vera", &err), "setProjectDefaultScene failed: " + err);
+    ProjectConfig loaded;
+    require(loadProjectConfig(root, loaded, &err), "Edited manifest should load: " + err);
+    require(loaded.defaultScene == "assets/model.vera", "default_scene should be saved");
+
+    require(isImportableAsset("a.GLB") && isImportableAsset("b.vera") && !isImportableAsset("c.png"),
+            "Importable file types");
+    const AssetImportResult r = importAsset(root / "outside" / "model.vera", loaded.assetsPath());
+    require(r.ok, "Importing a pack should copy it: " + r.log);
+    require(fs::equivalent(r.output, root / "assets" / "model.vera"), "Pack should land in the assets folder");
+    const auto packs = listScenePacks(loaded.assetsPath());
+    require(packs.size() == 1, "Imported pack should be listed");
+    require(!importAsset(root / "outside" / "missing.glb", loaded.assetsPath()).ok, "Missing file should fail");
+    require(!importAsset(root / "project.json", loaded.assetsPath()).ok, "Unsupported type should fail");
+    fs::remove_all(root);
+    std::printf("testDefaultSceneEditAndImport: PASSED\n");
+}
+
 } // namespace
 
 int main() {
@@ -297,6 +347,7 @@ int main() {
         testPresetsAndJsonRoundTrip();
         testMilestone2Nodes();
         testProjectConfig();
+        testDefaultSceneEditAndImport();
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "biome-graph-test FAILED: %s\n", e.what());
