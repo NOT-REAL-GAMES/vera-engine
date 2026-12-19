@@ -43,8 +43,10 @@ bool BiomeModule::parseArg(core::ArgCursor &c) {
     if (a == "--preset") {
         presetName_ = c.next();
         presetExplicit_ = true;
+        voxel_.requestWorld();
     } else if (a == "--graph") {
         graphFile_ = c.next();
+        voxel_.requestWorld();
     } else if (a == "--export-preset") {
         c.need(2);
         exportPreset_ = true;
@@ -61,7 +63,8 @@ bool BiomeModule::parseArg(core::ArgCursor &c) {
 std::string BiomeModule::helpText() const {
     return "  --preset NAME                alpine | redrock | archipelago | emerald | continents\n"
            "  --graph FILE.json            Load a saved biome node graph JSON\n"
-           "                               Startup priority: --graph > --preset > project default_biome > alpine\n"
+           "                               Startup priority: --graph > --preset > project default_biome.\n"
+           "                               With none of these and no --scene, the editor opens an empty scene\n"
            "  --export-preset PRESET OUT.json  Write a built-in preset graph to a JSON file and exit\n"
            "  --headless-render TARGET     TARGET = preset name | graph .json | 'project' (--project default biome)\n"
            "  --palette-tint r,g,b         Multiply the palette base colors in a headless render\n";
@@ -117,7 +120,8 @@ std::string BiomeModule::windowSubtitle() const {
 }
 
 void BiomeModule::start(core::AppContext &ctx) {
-    active_ = voxel_.active();
+    // No biome world to edit when another module owns the scene or the editor opened empty.
+    active_ = voxel_.active() && !voxel_.empty();
     if (!active_)
         return;
     if (ctx.headless)

@@ -49,6 +49,12 @@ vera-engine --scene /path/to/scene.vera --headless-render scene out.ppm --width 
 
 The **Scene** panel (**F2**) lists authored cameras to jump to, streaming status for USD stages, and each actor's visibility and animation clips. Packs open on the fly camera near the origin; tick the route camera box to ride their built-in route instead (headless renders use the route unless `--eye` is given). Paths may be relative to the `--project` directory.
 
+## What opens at startup
+
+- `vera-engine` with no scene arguments opens an **empty scene**: sky, no terrain, and the Hierarchy and Inspector panels ready for objects and lights.
+- `--scene FILE` opens a mesh scene.
+- `--preset NAME`, `--graph FILE.json` or `--project DIR` open a generated voxel world with the biome node graph editor.
+
 ## Game objects
 
 Every scene has a set of game objects, edited in the **Hierarchy** and **Inspector** panels (**F3**).
@@ -109,7 +115,7 @@ Version 2 manifests may also choose engine modules and a startup mesh scene:
 - `modules` lists the engine modules the project uses (`scene`, `voxel`, `biome`). Modules left out are switched off, and naming one the build lacks is an error. Without a `modules` list every built module is available, so version 1 manifests keep working unchanged.
 - `default_scene` opens that mesh scene at startup, as `--scene` would. It takes the place of the voxel world.
 
-- Startup graph priority: ```--graph <file>``` > ```--preset <name>``` (explicit) > ```default_biome``` > ```alpine```.
+- Startup graph priority: ```--graph <file>``` > ```--preset <name>``` (explicit) > ```default_biome``` > ```alpine```. Outside a project, with neither flag, the editor opens an empty scene instead.
 - The editor toolbar shows the project name and a **Project Biomes** selector (with **Refresh**) listing every ```.json``` in ```<dir>/<biomes_dir>```; picking one loads it and triggers a live Vera rebuild. Save/Load default into ```<dir>/<biomes_dir>/```.
 - ```--headless-render <target> <out.ppm>``` accepts ```project``` (the project default biome), a ```.json``` path (also project-relative), or a preset name.
 - ```--export-preset <preset> <out.json>``` writes a built-in preset (```alpine```, ```redrock```, ```archipelago```, ```highlands```, ```continents```) as a biome graph JSON.
