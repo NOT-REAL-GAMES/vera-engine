@@ -89,6 +89,10 @@ struct AppContext {
     double fps = 0.0;
     double gpuMs = 0.0;
     bool flyMode = false;
+    // Set each frame by a module that renders from a camera of the renderer's own
+    // (e.g. a scene's built-in route) instead of `camera`. Viewport overlays that
+    // project with `camera` should hide while it is set.
+    bool rendererCamera = false;
     VkExtent2D extent{};
 };
 

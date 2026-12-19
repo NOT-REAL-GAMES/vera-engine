@@ -5,6 +5,11 @@
 
 namespace engine::core {
 
+// Vera renders manual cameras with a fixed vertical field of view and near plane.
+// Anything drawn over the image (gizmos, markers) must project with the same values.
+inline constexpr double kVerticalFovDegrees = 68.0;
+inline constexpr double kNearPlane = 0.06;
+
 // Free-fly camera with a 64-bit world position (for floating-origin rendering).
 // Yaw 0 looks along -Z; pitch is clamped short of straight up/down.
 struct FlyCamera {
@@ -21,6 +26,10 @@ struct FlyCamera {
 
     glm::dvec3 forward() const noexcept {
         return {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
+    }
+    // Up vector Vera pairs with this view direction.
+    glm::dvec3 up() const noexcept {
+        return std::abs(forward().y) > 0.999 ? glm::dvec3(0.0, 0.0, 1.0) : glm::dvec3(0.0, 1.0, 0.0);
     }
     glm::dvec3 target(double distance = 50.0) const noexcept { return position + forward() * distance; }
 

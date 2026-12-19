@@ -118,9 +118,42 @@ add_library(engine_imgui STATIC
 target_include_directories(engine_imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
 target_link_libraries(engine_imgui PUBLIC SDL3::SDL3 Vulkan::Vulkan)
 
+# EnTT (entity component system), header only. Auto-fetched unless ENTT_DIR points at a checkout.
+set(ENTT_DIR "" CACHE PATH "Optional path to an existing EnTT checkout (auto-fetched if unset)")
+if(NOT ENTT_DIR OR NOT EXISTS "${ENTT_DIR}/src/entt/entt.hpp")
+    include(FetchContent)
+    FetchContent_Declare(
+        entt
+        GIT_REPOSITORY https://github.com/skypjack/entt.git
+        GIT_TAG        v3.15.0
+        GIT_SHALLOW    TRUE
+        SOURCE_SUBDIR  cmake-do-not-configure
+    )
+    FetchContent_MakeAvailable(entt)
+    set(ENTT_DIR "${entt_SOURCE_DIR}")
+endif()
+
+# ImGuizmo (viewport move/rotate/scale gizmos). Auto-fetched unless IMGUIZMO_DIR is set.
+set(IMGUIZMO_DIR "" CACHE PATH "Optional path to an existing ImGuizmo checkout (auto-fetched if unset)")
+if(NOT IMGUIZMO_DIR OR NOT EXISTS "${IMGUIZMO_DIR}/src/ImGuizmo.h")
+    include(FetchContent)
+    FetchContent_Declare(
+        imguizmo
+        GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+        GIT_TAG        5b473bc30438dc128520b90b688745bca85c4a91
+        SOURCE_SUBDIR  cmake-do-not-configure
+    )
+    FetchContent_MakeAvailable(imguizmo)
+    set(IMGUIZMO_DIR "${imguizmo_SOURCE_DIR}")
+endif()
+add_library(engine_imguizmo STATIC "${IMGUIZMO_DIR}/src/ImGuizmo.cpp")
+target_include_directories(engine_imguizmo PUBLIC "${IMGUIZMO_DIR}/src")
+target_link_libraries(engine_imguizmo PUBLIC engine_imgui)
+
 # Optional engine modules. Biome graphs generate voxel worlds, so biome needs voxel.
 option(VERA_ENGINE_MODULE_SCENE "Build the mesh scene module (packs, glTF, OpenUSD, actors, cameras)" ON)
 option(VERA_ENGINE_MODULE_VOXEL "Build the procedural voxel world module" ON)
+option(VERA_ENGINE_MODULE_OBJECTS "Build the game object module (ECS, hierarchy, inspector, gizmos)" ON)
 option(VERA_ENGINE_MODULE_BIOME "Build the biome node graph module and editor (needs voxel)" ON)
 if(VERA_ENGINE_MODULE_BIOME AND NOT VERA_ENGINE_MODULE_VOXEL)
     message(FATAL_ERROR "VERA_ENGINE_MODULE_BIOME requires VERA_ENGINE_MODULE_VOXEL=ON")
@@ -129,6 +162,7 @@ endif()
 # Engine base: project manifest and image output. Pure C++23, no window or GPU deps.
 add_library(engine_base STATIC
     src/core/project_config.cpp
+    src/core/json.cpp
     src/core/image_io.cpp
 )
 target_include_directories(engine_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -143,6 +177,12 @@ add_library(engine_core STATIC
 )
 target_link_libraries(engine_core PUBLIC engine_base vera::vera engine_imgui SDL3::SDL3 Vulkan::Vulkan glm::glm Threads::Threads)
 target_compile_options(engine_core PRIVATE -Wall -Wextra)
+
+# Game objects: entity component system with hierarchy and transforms (no UI or GPU deps)
+add_library(engine_objects STATIC src/objects/object_world.cpp)
+target_include_directories(engine_objects PUBLIC "${ENTT_DIR}/src")
+target_link_libraries(engine_objects PUBLIC engine_base glm::glm)
+target_compile_options(engine_objects PRIVATE -Wall -Wextra)
 
 # Core non-destructive biome node graph library (pure C++23, no UI/SDL deps)
 add_library(biome_graph STATIC
@@ -169,6 +209,11 @@ if(VERA_ENGINE_MODULE_BIOME)
     target_link_libraries(vera-engine PRIVATE biome_graph)
     target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_BIOME)
 endif()
+if(VERA_ENGINE_MODULE_OBJECTS)
+    target_sources(vera-engine PRIVATE src/modules/objects/objects_module.cpp src/modules/objects/objects_editor.cpp)
+    target_link_libraries(vera-engine PRIVATE engine_objects engine_imguizmo)
+    target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_OBJECTS)
+endif()
 set_target_properties(vera-engine PROPERTIES
     BUILD_RPATH "${VERA_LIB_DIR}"
     INSTALL_RPATH "${VERA_LIB_DIR}"
@@ -182,6 +227,10 @@ if(BUILD_TESTING)
     target_link_libraries(biome-graph-test PRIVATE biome_graph)
     set_target_properties(biome-graph-test PROPERTIES BUILD_RPATH "${VERA_LIB_DIR}")
     add_test(NAME biome-graph COMMAND biome-graph-test)
+
+    add_executable(object-world-test tests/object_world_test.cpp)
+    target_link_libraries(object-world-test PRIVATE engine_objects)
+    add_test(NAME object-world COMMAND object-world-test)
 
     add_executable(engine-vera-test tests/engine_vera_test.cpp)
     target_link_libraries(engine-vera-test PRIVATE biome_graph vera::vera)

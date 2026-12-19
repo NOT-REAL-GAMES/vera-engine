@@ -9,6 +9,10 @@
 #include "modules/biome/biome_module.hpp"
 #endif
 
+#ifdef VERA_ENGINE_MODULE_OBJECTS
+#include "modules/objects/objects_module.hpp"
+#endif
+
 #include <cstdio>
 #include <exception>
 
@@ -30,6 +34,11 @@ int main(int argc, char **argv) {
 #ifdef VERA_ENGINE_MODULE_BIOME
         engine::biome::BiomeModule biome(voxel);
         app.addModule(biome);
+#endif
+#ifdef VERA_ENGINE_MODULE_OBJECTS
+        // Last, so it sees which scene the modules above set up.
+        engine::objects::ObjectsModule objects;
+        app.addModule(objects);
 #endif
         return app.run(argc, argv);
     } catch (const std::exception &e) {
