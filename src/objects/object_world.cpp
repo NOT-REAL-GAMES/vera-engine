@@ -218,6 +218,9 @@ std::string ObjectWorld::toJson() const {
             writeNumber(os, l->radius);
             os << ", \"enabled\": " << (l->enabled ? "true" : "false") << "}";
         }
+        if (const MeshModel *m = registry.try_get<MeshModel>(e))
+            os << ",\n     \"mesh\": {\"asset\": " << json::quote(m->asset) << ", \"first_actor\": " << m->firstActor
+               << ", \"actor_count\": " << m->actorCount << ", \"static_tiles\": " << m->staticTiles << "}";
         if (const ActorBinding *a = registry.try_get<ActorBinding>(e))
             os << ",\n     \"actor\": {\"index\": " << a->actor << ", \"visible\": " << (a->visible ? "true" : "false")
                << "}";
@@ -278,6 +281,16 @@ bool ObjectWorld::fromJson(const std::string &text, std::string *error) {
             pl.intensity = float(numberOr(l->get("intensity"), pl.intensity));
             pl.radius = float(numberOr(l->get("radius"), pl.radius));
             pl.enabled = boolOr(l->get("enabled"), true);
+        }
+        if (const json::Value *m = o.get("mesh"); m && m->type == json::Value::Object) {
+            const json::Value *asset = m->get("asset");
+            if (!asset || asset->type != json::Value::String || asset->str.empty())
+                return fail("object " + std::to_string(id) + " has a mesh without an asset");
+            MeshModel &mm = loaded.registry.emplace<MeshModel>(e);
+            mm.asset = asset->str;
+            mm.firstActor = int(numberOr(m->get("first_actor"), -1.0));
+            mm.actorCount = int(numberOr(m->get("actor_count"), 0.0));
+            mm.staticTiles = int(numberOr(m->get("static_tiles"), -1.0));
         }
         if (const json::Value *a = o.get("actor"); a && a->type == json::Value::Object) {
             const double index = numberOr(a->get("index"), -1.0);

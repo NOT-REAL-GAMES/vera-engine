@@ -23,7 +23,7 @@ class AssetsModule final : public core::Module {
     const char *name() const noexcept override { return "assets"; }
     bool parseArg(core::ArgCursor &) override;
     std::string helpText() const override;
-    void configure(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &) override;
+    void chooseScene(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &) override;
     void start(core::AppContext &) override;
     void onEvent(const SDL_Event &, core::AppContext &) override;
     void update(core::AppContext &) override;
@@ -33,7 +33,9 @@ class AssetsModule final : public core::Module {
     std::string importArg_;       // --import
     bool importArgDone_ = false;
     bool showPanel_ = true;
-    bool openAfterImport_ = true;
+    enum class AfterImport { AddToScene, OpenAlone, Nothing };
+    AfterImport afterImport_ = AfterImport::AddToScene;
+    bool jobKeepsSource_ = false; // the running job copies a model instead of converting it
     char pathBuf_[1024] = {};
     std::string status_;
     bool statusIsError_ = false;
@@ -41,6 +43,7 @@ class AssetsModule final : public core::Module {
     std::string startupScene_;    // project default_scene, relative to the project
     bool startupSceneRead_ = false;
     std::vector<std::filesystem::path> packs_;
+    std::vector<std::filesystem::path> models_;
     bool packsDirty_ = true;
     std::future<core::AssetImportResult> job_;
     std::string jobName_;

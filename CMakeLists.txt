@@ -184,7 +184,8 @@ add_library(engine_base STATIC
     src/core/asset_import.cpp
 )
 # Where the asset importer finds Vera's converter (tools/assets.py) at run time.
-target_compile_definitions(engine_base PRIVATE VERA_ENGINE_VERA_SRC_DIR="${VERA_SRC_DIR}")
+target_compile_definitions(engine_base PRIVATE VERA_ENGINE_VERA_SRC_DIR="${VERA_SRC_DIR}"
+    VERA_ENGINE_TOOLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools")
 target_include_directories(engine_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(engine_base PRIVATE -Wall -Wextra)
 

@@ -72,6 +72,7 @@ int main() {
         // Save and load round trip with components.
         w.registry.emplace<PointLight>(leaf, glm::vec3(1.0f, 0.5f, 0.25f), 12.5f, 7.0f, false);
         w.registry.emplace<ActorBinding>(child, 3u, false);
+        w.registry.emplace<MeshModel>(root, MeshModel{"assets/models/hero \"a\".glb", 2, 5, 1});
         w.registry.get<Name>(leaf).value = "Lamp \"A\"";
         w.environment.daylight = false;
         const std::string text = w.toJson();
@@ -81,6 +82,10 @@ int main() {
         require(r.roots().size() == 1, "round trip roots");
         require(!r.environment.daylight, "round trip environment");
         const Entity rRoot = r.roots()[0];
+        const MeshModel *rMesh = r.registry.try_get<MeshModel>(rRoot);
+        require(rMesh && rMesh->asset == "assets/models/hero \"a\".glb" && rMesh->firstActor == 2 &&
+                    rMesh->actorCount == 5 && rMesh->staticTiles == 1,
+                "round trip mesh component");
         require(r.childrenOf(rRoot).size() == 2, "round trip children");
         const Entity rChild = r.childrenOf(rRoot)[0], rLeaf = r.childrenOf(rRoot)[1];
         require(r.registry.get<Name>(rLeaf).value == "Lamp \"A\"", "round trip name escaping");

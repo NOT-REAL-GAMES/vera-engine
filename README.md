@@ -65,7 +65,19 @@ The **Assets** panel (**F4**) brings model files into the editor. Type or browse
 - **Project assets list:** every pack in the assets folder, with **Open** to switch the editor to it and **Startup** to make it the scene the project opens with (this writes `default_scene` in `project.json`). **Close** returns to the project's world or the empty scene.
 - **Converter:** anything other than a pack is converted by Vera's `tools/assets.py`, which needs Python with the packages in Vera's `tools/asset-requirements.txt`. The engine looks for it in the Vera source tree it was built against (`VERA_SRC_DIR` overrides) and uses `VERA_PYTHON`, a virtual environment kept with Vera, or `python3`.
 
-Vera loads one scene per renderer, so opening another asset restarts the renderer: the window closes and reopens on the new scene. Game objects stay in memory across the switch, but objects bound to the previous scene's mesh parts are dropped. An imported model replaces the open scene; placing several imported models in one scene needs renderer support for adding meshes at runtime.
+Vera loads one scene per renderer, so opening another asset restarts the renderer: the window closes and reopens on the new scene. Game objects stay in memory across the switch, but objects bound to the previous scene's mesh parts are dropped. An import set to **Open alone** replaces the open scene. **Add to scene**, the default, places the model next to what is already there as a mesh object (see below).
+
+## Several models in one scene (the Mesh component)
+
+A game object can carry a **Mesh** component that names a model file (glTF, GLB, USD or MaterialX). The editor builds one Vera scene from every object that has one, so any number of models, armatures included, can be on screen together, and the same model can be used more than once.
+
+- **Adding one:** `+ Mesh` in the Hierarchy, "Add mesh..." on an object's right-click menu, Mesh under "Add component" in the Inspector, "Add to scene" in the Assets panel, or an import with "Add to scene" ticked. With a project the model file is kept under `assets/models`.
+- **Parts:** every skinned or morphing mesh of the model becomes a child object (tagged `[part]`), with its own transform and Visible box. The model's animations keep playing.
+- **Moving:** animated parts follow their object at once. Static meshes of a model are baked where the object stood, so after moving one the Hierarchy shows a "Rebuild scene" button.
+- **Rebuilding:** adding, changing or removing a mesh rebuilds the scene in the background and then restarts the renderer on it, since Vera loads one scene per renderer. The built pack is `worlds/scene.vera` in the project (a temp folder without one) and is reused on the next start when the models have not changed.
+- **Saved with the objects:** the objects file stores each mesh as `"mesh": {"asset": "assets/models/hero.glb"}`, and a project that has mesh objects opens on the built scene.
+
+Limits: models cannot be placed in a voxel world, existing `.vera` packs cannot be used as a Mesh (use the model file they were converted from), and `--scene` or a scene picked in the Assets panel still opens that scene alone. Building needs the same Python packages as importing. `tools/compose_scene.py` is the builder.
 
 ## Game objects
 

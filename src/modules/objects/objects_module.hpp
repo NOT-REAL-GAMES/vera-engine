@@ -1,8 +1,11 @@
 #pragma once
+#include "core/asset_import.hpp"
 #include "core/module.hpp"
 #include "objects/object_world.hpp"
 #include <array>
 #include <filesystem>
+#include <future>
+#include <unordered_set>
 #include <string>
 #include <vector>
 
@@ -16,11 +19,13 @@ class ObjectsModule final : public core::Module {
     const char *name() const noexcept override { return "objects"; }
     bool parseArg(core::ArgCursor &) override;
     std::string helpText() const override;
+    void chooseScene(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &) override;
     void configure(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &) override;
     void start(core::AppContext &) override;
     void onEvent(const SDL_Event &, core::AppContext &) override;
     void update(core::AppContext &) override;
     void prepareFrame(core::AppContext &, VeraFrame &) override;
+    void stop(core::AppContext &) override;
 
     ObjectWorld &world() noexcept { return world_; }
 
@@ -63,9 +68,51 @@ class ObjectsModule final : public core::Module {
     std::string status_;
     Pending pending_;
 
+    // --- Scene built from Mesh components ---
+    // One model of the composed pack on disk, as it was when the pack was built.
+    struct BuiltModel {
+        std::string assetKey; // file identity: path, size and modification time
+        std::array<double, 16> matrix{};
+        int staticTiles = 0, actors = 0, firstActor = 0;
+    };
+    const core::ProjectConfig *project_ = nullptr;
+    std::filesystem::path composedPath_; // the pack built from the Mesh components
+    std::vector<BuiltModel> built_;      // what that pack holds
+    bool composedActive_ = false;        // the renderer has that pack open
+    bool wantRebuild_ = false;
+    std::future<core::ComposeResult> buildJob_;
+    std::vector<Entity> buildEntities_;
+    std::vector<core::ComposeModel> buildModels_;
+    std::string buildLog_;
+    bool sceneStale_ = false; // cached matchesBuilt(), refreshed a few times a second
+    double staleCheckedAt_ = -1.0;
+    // Actor bindings that belong to the scene the renderer has open.
+    std::unordered_set<Entity> liveBindings_;
+    // "Add mesh" popup
+    bool openMeshPopup_ = false;
+    Entity meshTarget_ = kNoEntity; // object to give the Mesh to, or none for a new object
+    char meshPathBuf_[1024] = "";
+    std::vector<std::filesystem::path> modelFiles_;
+
+    void loadStartupFile(const core::AppOptions &, const core::ProjectConfig *);
+    std::vector<Entity> meshEntities() const;
+    Entity meshOwner(Entity e) const;
+    std::filesystem::path resolveAsset(const std::string &asset) const;
+    std::string storedAssetPath(const std::filesystem::path &file) const;
+    std::vector<core::ComposeModel> composeModels(const std::vector<Entity> &) const;
+    bool matchesBuilt() const;
+    void applyBuild(const std::vector<Entity> &, const std::vector<core::ComposeModel> &, const core::ComposeResult &);
+    bool readManifest();
+    void writeManifest() const;
+    void startBuild();
+    void finishBuild(core::AppContext &);
+    Entity addMesh(core::AppContext &, const std::filesystem::path &modelFile, Entity target);
+    void removeMesh(Entity e);
+    bool canDelete(Entity e) const;
+    void drawMeshPopup(core::AppContext &);
+
     void adoptSceneActors(core::AppContext &);
     void syncToRenderer(core::AppContext &);
-    bool subtreeHasActor(Entity e) const;
     void applyPending(core::AppContext &);
     bool saveTo(const std::filesystem::path &);
     bool loadFrom(const std::filesystem::path &, core::AppContext &);

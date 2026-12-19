@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace engine::core {
 
@@ -66,6 +67,9 @@ struct RendererSetup {
     // switching scenes, or an import. Holds the scene file, or an empty string for
     // "no mesh scene". The scene module uses it in place of --scene and default_scene.
     std::optional<std::string> sceneOverride;
+    // True when the command line named a mesh scene (--scene), which then wins over a
+    // scene a module would otherwise build for itself in chooseScene.
+    bool sceneFromCommandLine = false;
     // Only for streamed scenes (USD or a version 3 cache); leave empty otherwise.
     std::string sceneCache;
     std::string camera;
@@ -115,6 +119,11 @@ struct AppContext {
     }
     bool sceneChangeRequested = false;
     std::string requestedScene;
+
+    // Ask for a model file to be added to the scene as an object with a Mesh component.
+    // The objects module picks these up; without it they are ignored.
+    void addModelToScene(std::string modelFile) { pendingModels.push_back(std::move(modelFile)); }
+    std::vector<std::string> pendingModels;
 };
 
 // An optional engine feature (voxel worlds, biome graphs, mesh scenes, ...). The
@@ -134,6 +143,9 @@ class Module {
 
     // Text appended to the window title. Asked after start().
     virtual std::string windowSubtitle() const { return {}; }
+    // Runs for every module before any configure(): the place to decide which scene
+    // the renderer opens by setting setup.sceneOverride (unless it is already set).
+    virtual void chooseScene(const AppOptions &, const ProjectConfig *, RendererSetup &) {}
     // Adjust how the renderer is created. Any strings a module points config fields
     // at must stay alive until stop(). Only one module may claim config.scene: a
     // module that finds it already set should stay inactive.
