@@ -55,6 +55,14 @@ struct ArgCursor {
     }
 };
 
+// How the renderer is created. Modules fill this in configure().
+struct RendererSetup {
+    VeraConfig config{};
+    // Only for streamed scenes (USD or a version 3 cache); leave empty otherwise.
+    std::string sceneCache;
+    std::string camera;
+};
+
 // Shared state the application hands to modules.
 struct AppContext {
     const AppOptions &options;
@@ -71,8 +79,13 @@ struct AppContext {
     glm::dvec3 headlessEye{0.0};
     glm::dvec3 headlessTarget{0.0};
 
+    // Headless renders fail (exit code 1) when fewer than this fraction of pixels hit
+    // geometry. Modules raise it when an almost empty frame means something broke.
+    double headlessMinHitFraction = 0.0;
+
     // Per-frame state (interactive mode)
     double dt = 0.0;
+    double seconds = 0.0; // time since start, the clock Vera animates against
     double fps = 0.0;
     double gpuMs = 0.0;
     bool flyMode = false;
@@ -94,11 +107,12 @@ class Module {
     // Return an exit code to handle the invocation, or nullopt to continue.
     virtual std::optional<int> runCommand(const AppOptions &) { return std::nullopt; }
 
-    // Text appended to the window title.
+    // Text appended to the window title. Asked after start().
     virtual std::string windowSubtitle() const { return {}; }
-    // Adjust the renderer configuration before Vera is created. Any strings stored
-    // in the config must stay alive until stop().
-    virtual void configure(const AppOptions &, const ProjectConfig *, VeraConfig &) {}
+    // Adjust how the renderer is created. Any strings a module points config fields
+    // at must stay alive until stop(). Only one module may claim config.scene: a
+    // module that finds it already set should stay inactive.
+    virtual void configure(const AppOptions &, const ProjectConfig *, RendererSetup &) {}
 
     virtual void start(AppContext &) {}
     virtual void onEvent(const SDL_Event &, AppContext &) {}

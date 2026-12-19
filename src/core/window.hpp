@@ -21,6 +21,7 @@ class Window {
     uint32_t pixelWidth() const noexcept { return pixW_; }
     uint32_t pixelHeight() const noexcept { return pixH_; }
 
+    void setTitle(const std::string &title) noexcept { SDL_SetWindowTitle(window_, title.c_str()); }
     void setRelativeMouse(bool on) noexcept { SDL_SetWindowRelativeMouseMode(window_, on); }
 
   private:

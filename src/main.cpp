@@ -1,4 +1,7 @@
 #include "core/app.hpp"
+#ifdef VERA_ENGINE_MODULE_SCENE
+#include "modules/scene/scene_module.hpp"
+#endif
 #ifdef VERA_ENGINE_MODULE_VOXEL
 #include "modules/voxel/voxel_module.hpp"
 #endif
@@ -14,6 +17,12 @@
 int main(int argc, char **argv) {
     try {
         engine::core::Application app;
+        // Order matters: the scene module claims the renderer's scene when --scene is
+        // given, and the voxel world stands down.
+#ifdef VERA_ENGINE_MODULE_SCENE
+        engine::scene::SceneModule scene;
+        app.addModule(scene);
+#endif
 #ifdef VERA_ENGINE_MODULE_VOXEL
         engine::voxel::VoxelModule voxel;
         app.addModule(voxel);

@@ -15,6 +15,13 @@ namespace engine::core {
 namespace {
 using Clock = std::chrono::steady_clock;
 
+vera::Renderer makeRenderer(const RendererSetup &s) {
+    if (s.sceneCache.empty() && s.camera.empty())
+        return vera::Renderer(s.config);
+    return vera::Renderer(s.config, s.sceneCache.empty() ? nullptr : s.sceneCache.c_str(),
+                          s.camera.empty() ? nullptr : s.camera.c_str());
+}
+
 bool parseVec3d(const char *s, double out[3]) {
     return std::sscanf(s, "%lf,%lf,%lf", &out[0], &out[1], &out[2]) == 3;
 }
@@ -99,7 +106,9 @@ int Application::runHeadless() {
     const AppOptions &o = options_;
     const ProjectConfig *project = hasProject_ ? &project_ : nullptr;
 
-    VeraConfig cfg = vera_default_config();
+    RendererSetup setup;
+    setup.config = vera_default_config();
+    VeraConfig &cfg = setup.config;
     cfg.width = o.width;
     cfg.height = o.height;
     cfg.gpu = o.gpu;
@@ -109,9 +118,9 @@ int Application::runHeadless() {
     cfg.scale_percent = o.scalePercent;
     cfg.temporal = o.temporal;
     for (Module *m : modules_)
-        m->configure(o, project, cfg);
+        m->configure(o, project, setup);
 
-    vera::Renderer renderer(cfg);
+    vera::Renderer renderer = makeRenderer(setup);
     FlyCamera camera;
     AppContext ctx{.options = o, .project = project, .renderer = renderer, .camera = camera};
     ctx.headless = true;
@@ -157,7 +166,7 @@ int Application::runHeadless() {
     std::printf("headless-render: preset='%s' %ux%u hits=%u/%zu nanDepth=%u gpu=%.2fms out='%s'\n",
                 ctx.label.c_str(), cfg.width, cfg.height, hits, count, nanDepth, m.gpu_ms, o.headlessOut.c_str());
     stopModules(ctx);
-    return (nanDepth == 0 && hits > count / 20) ? 0 : 1;
+    return (nanDepth == 0 && hits > 0 && double(hits) > double(count) * ctx.headlessMinHitFraction) ? 0 : 1;
 }
 
 int Application::runInteractive() {
@@ -165,14 +174,11 @@ int Application::runInteractive() {
     const ProjectConfig *project = hasProject_ ? &project_ : nullptr;
 
     std::string title = project ? project->name + " — Vera Engine" : std::string("Vera Engine");
-    for (const Module *m : modules_) {
-        const std::string sub = m->windowSubtitle();
-        if (!sub.empty())
-            title += " — " + sub;
-    }
     Window window(title, o.width, o.height);
 
-    VeraConfig cfg = vera_default_config();
+    RendererSetup setup;
+    setup.config = vera_default_config();
+    VeraConfig &cfg = setup.config;
     cfg.width = window.pixelWidth();
     cfg.height = window.pixelHeight();
     cfg.gpu = o.gpu;
@@ -189,9 +195,9 @@ int Application::runInteractive() {
     }
     cfg.scale_percent = o.scalePercent;
     for (Module *m : modules_)
-        m->configure(o, project, cfg);
+        m->configure(o, project, setup);
 
-    vera::Renderer renderer(cfg);
+    vera::Renderer renderer = makeRenderer(setup);
     VeraBackend gpu = renderer.backend();
 
     Swapchain swapchain(window.handle(), gpu, cfg.width, cfg.height);
@@ -204,6 +210,12 @@ int Application::runInteractive() {
     ctx.extent = swapchain.extent();
     for (Module *m : modules_)
         m->start(ctx);
+    for (const Module *m : modules_) {
+        const std::string sub = m->windowSubtitle();
+        if (!sub.empty())
+            title += " — " + sub;
+    }
+    window.setTitle(title);
 
     bool skipNextMouseMotion = false;
     auto lastFrameTime = Clock::now();
@@ -225,6 +237,7 @@ int Application::runInteractive() {
         const float dt = std::clamp(std::chrono::duration<float>(now - lastFrameTime).count(), 0.0005f, 0.1f);
         lastFrameTime = now;
         ctx.dt = double(dt);
+        ctx.seconds = std::chrono::duration<double>(now - startTime).count();
         ctx.fps = ctx.fps * 0.92 + (1.0 / double(dt)) * 0.08;
 
         SDL_Event e;
@@ -289,7 +302,7 @@ int Application::runInteractive() {
         if (cfg.scene)
             f.work = VERA_WORLD;
         f.effects = o.rt ? 15u : 0u;
-        f.seconds = std::chrono::duration<float>(now - startTime).count();
+        f.seconds = float(ctx.seconds);
         f.manual_camera = 1;
         f.has_camera64 = 1;
         for (int i = 0; i < 3; ++i) {

@@ -119,6 +119,7 @@ target_include_directories(engine_imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/back
 target_link_libraries(engine_imgui PUBLIC SDL3::SDL3 Vulkan::Vulkan)
 
 # Optional engine modules. Biome graphs generate voxel worlds, so biome needs voxel.
+option(VERA_ENGINE_MODULE_SCENE "Build the mesh scene module (packs, glTF, OpenUSD, actors, cameras)" ON)
 option(VERA_ENGINE_MODULE_VOXEL "Build the procedural voxel world module" ON)
 option(VERA_ENGINE_MODULE_BIOME "Build the biome node graph module and editor (needs voxel)" ON)
 if(VERA_ENGINE_MODULE_BIOME AND NOT VERA_ENGINE_MODULE_VOXEL)
@@ -155,6 +156,10 @@ target_compile_options(biome_graph PRIVATE -Wall -Wextra)
 # Stock engine executable: the core plus the modules enabled above
 add_executable(vera-engine src/main.cpp)
 target_link_libraries(vera-engine PRIVATE engine_core)
+if(VERA_ENGINE_MODULE_SCENE)
+    target_sources(vera-engine PRIVATE src/modules/scene/scene_module.cpp)
+    target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_SCENE)
+endif()
 if(VERA_ENGINE_MODULE_VOXEL)
     target_sources(vera-engine PRIVATE src/modules/voxel/voxel_module.cpp)
     target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_VOXEL)

@@ -7,11 +7,12 @@ General-purpose C++23 engine built on the Vera renderer (`libvera.so`). A small 
 | Path | What it is |
 | --- | --- |
 | `src/core` | Engine core: application shell and frame loop (`app`), module interface (`module.hpp`), window, swapchain, fly camera, ImGui overlay, project manifest, image output. No voxel or biome knowledge. |
+| `src/modules/scene` | Scene module: opens mesh scenes (`.vera` packs, glTF, OpenUSD) with `--scene` and exposes authored cameras, animated actors and streaming status. |
 | `src/modules/voxel` | Voxel module: runs Vera's procedural voxel world and accepts a generator and palette from other modules. |
 | `src/modules/biome` | Biome module: compiles biome graphs into voxel generators and hosts the editor. Needs the voxel module. |
 | `src/graph`, `src/editor` | Biome graph library and its node editor (used by the biome module). |
 
-Modules are switched at configure time with `-DVERA_ENGINE_MODULE_VOXEL=ON|OFF` and `-DVERA_ENGINE_MODULE_BIOME=ON|OFF` (both default `ON`). A game can also link `engine_core` and register its own modules; see `src/main.cpp` and `engine::core::Module`.
+Modules are switched at configure time with `-DVERA_ENGINE_MODULE_SCENE`, `-DVERA_ENGINE_MODULE_VOXEL` and `-DVERA_ENGINE_MODULE_BIOME` (`ON` or `OFF`, all default `ON`). A game can also link `engine_core` and register its own modules; see `src/main.cpp` and `engine::core::Module`.
 
 ## Build
 
@@ -33,6 +34,17 @@ cmake --build /run/media/tremor/meow/vera-engine/build -j\$(nproc)
 # Headless render of any preset or saved JSON graph
 /run/media/tremor/meow/vera-engine/build/vera-engine --headless-render redrock out.ppm --width 1280 --height 720
 \`\`\`
+
+## Mesh scenes (`--scene`)
+
+```bash
+# Open a mesh scene instead of the voxel world (pack, glTF or OpenUSD stage)
+vera-engine --scene /path/to/scene.vera --rt 1
+vera-engine --scene /path/to/stage.usda --camera shotCam
+vera-engine --scene /path/to/scene.vera --headless-render scene out.ppm --width 1280 --height 720
+```
+
+The **Scene** panel (**F2**) lists authored cameras to jump to, streaming status for USD stages, and each actor's visibility and animation clips. Packs start on their built-in route camera until you take the fly camera. Paths may be relative to the `--project` directory.
 
 ## Controls
 

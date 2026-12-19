@@ -24,6 +24,17 @@ struct FlyCamera {
     }
     glm::dvec3 target(double distance = 50.0) const noexcept { return position + forward() * distance; }
 
+    // Place the camera at eye, facing target.
+    void lookAt(const glm::dvec3 &eye, const glm::dvec3 &at) noexcept {
+        position = eye;
+        const glm::dvec3 d = at - eye;
+        const double len = glm::length(d);
+        if (len < 1e-9)
+            return;
+        yaw = std::atan2(d.x, -d.z);
+        pitch = std::clamp(std::asin(d.y / len), -1.48, 1.48);
+    }
+
     void look(double dxPixels, double dyPixels) noexcept {
         yaw += dxPixels * lookSensitivity;
         pitch = std::clamp(pitch - dyPixels * lookSensitivity, -1.48, 1.48);

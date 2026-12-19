@@ -11,9 +11,12 @@ namespace engine::voxel {
 class VoxelModule final : public core::Module {
   public:
     const char *name() const noexcept override { return "voxel"; }
-    void configure(const core::AppOptions &, const core::ProjectConfig *, VeraConfig &) override;
+    void configure(const core::AppOptions &, const core::ProjectConfig *, core::RendererSetup &) override;
     void start(core::AppContext &) override;
     void stop(core::AppContext &) override;
+
+    // False when another module claimed the scene (e.g. --scene), so no voxel world runs.
+    bool active() const noexcept { return active_; }
 
     // Install a generator. `owner` keeps whatever gen.user_data points at alive until
     // the next generator replaces it; Vera drains its workers before the swap, so the
@@ -23,6 +26,7 @@ class VoxelModule final : public core::Module {
     void setPalette(std::span<const VeraVoxelMaterial> materials);
 
   private:
+    bool active_ = false;
     std::string scene_;
     vera::Renderer *renderer_ = nullptr;
     std::shared_ptr<const void> owner_;

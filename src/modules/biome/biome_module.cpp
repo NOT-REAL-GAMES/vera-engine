@@ -112,7 +112,14 @@ BiomeGraph BiomeModule::selectStartupGraph(const core::AppContext &ctx, std::str
     return makePreset(PresetId::AlpinePeaks, seed);
 }
 
+std::string BiomeModule::windowSubtitle() const {
+    return active_ ? "Live Biome Node Graph Editor" : std::string();
+}
+
 void BiomeModule::start(core::AppContext &ctx) {
+    active_ = voxel_.active();
+    if (!active_)
+        return;
     if (ctx.headless)
         startHeadless(ctx);
     else
@@ -141,6 +148,7 @@ void BiomeModule::startHeadless(core::AppContext &ctx) {
     if (!compiled || !compiled->valid)
         throw std::runtime_error("Failed to compile biome graph: " + (compiled ? compiled->error : "null"));
     ctx.label = g.name;
+    ctx.headlessMinHitFraction = 0.05; // terrain should fill a good part of the frame
 
     voxel_.setGenerator(compiled, compiled->asVeraGenerator());
     if (hasPaletteTint_) {
@@ -209,7 +217,7 @@ void BiomeModule::pushCompiled() {
 }
 
 void BiomeModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
-    if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
+    if (!active_ || e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
         return;
     const bool typing = ctx.overlay->wantCaptureKeyboard();
     if (e.key.key == SDLK_G && !typing)
@@ -221,6 +229,8 @@ void BiomeModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
 }
 
 void BiomeModule::update(core::AppContext &ctx) {
+    if (!active_)
+        return;
     const auto now = Clock::now();
     editor::EditorTelemetry tel{};
     tel.fps = ctx.fps;

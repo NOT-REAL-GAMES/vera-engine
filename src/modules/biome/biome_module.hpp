@@ -18,13 +18,14 @@ class BiomeModule final : public core::Module {
     bool parseArg(core::ArgCursor &) override;
     std::string helpText() const override;
     std::optional<int> runCommand(const core::AppOptions &) override;
-    std::string windowSubtitle() const override { return "Live Biome Node Graph Editor"; }
+    std::string windowSubtitle() const override;
     void start(core::AppContext &) override;
     void onEvent(const SDL_Event &, core::AppContext &) override;
     void update(core::AppContext &) override;
 
   private:
     voxel::VoxelModule &voxel_;
+    bool active_ = false; // false when no voxel world is running (e.g. --scene)
 
     std::string presetName_ = "alpine";
     bool presetExplicit_ = false;
