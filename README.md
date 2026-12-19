@@ -10,7 +10,8 @@ General-purpose C++23 engine built on the Vera renderer (`libvera.so`). A small 
 | `src/modules/scene` | Scene module: opens mesh scenes (`.vera` packs, glTF, OpenUSD) with `--scene` and exposes authored cameras, animated actors and streaming status. |
 | `src/modules/voxel` | Voxel module: runs Vera's procedural voxel world and accepts a generator and palette from other modules. |
 | `src/modules/biome` | Biome module: compiles biome graphs into voxel generators and hosts the editor. Needs the voxel module. |
-| `src/graph`, `src/editor` | Biome graph library and its node editor (used by the biome module). |
+| `src/nodegraph` | Generic node graph (nodes, typed pins, links, cycle checks). Header only, reusable by any module. |
+| `src/graph`, `src/editor` | Biome node set, compiler and node editor, built on the generic node graph (used by the biome module). |
 
 Modules are switched at configure time with `-DVERA_ENGINE_MODULE_SCENE`, `-DVERA_ENGINE_MODULE_VOXEL` and `-DVERA_ENGINE_MODULE_BIOME` (`ON` or `OFF`, all default `ON`). A game can also link `engine_core` and register its own modules; see `src/main.cpp` and `engine::core::Module`.
 
