@@ -111,8 +111,11 @@ struct AppContext {
     // The renderer's scene: a mesh scene file, "voxels:<seed>", or empty for none.
     std::string sceneSpec;
     // Ask the application to open another mesh scene, or with an empty path to close
-    // the current one. Vera loads one scene per renderer, so the application stops the
-    // modules, makes a new renderer and starts them again. Interactive only.
+    // the current one. Interactive only. If the path is the scene already open (a
+    // composed scene rebuilt in place), the application reloads it on the live renderer
+    // without restarting the window, swapchain or device. Any other path stops the
+    // modules, makes a new renderer and starts them again. A scene change is applied
+    // between frames.
     void requestScene(std::string path) {
         sceneChangeRequested = true;
         requestedScene = std::move(path);

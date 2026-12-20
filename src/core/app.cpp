@@ -136,7 +136,8 @@ int Application::run(int argc, char **argv) {
     }
     if (options_.headless)
         return runHeadless();
-    // Opening another scene from the editor ends the session and starts a new one.
+    // A full scene switch (not an in-place re-compose) ends the interactive session and
+    // starts a new one with the chosen scene. In-place reloads stay inside runInteractive.
     int rc = 0;
     do {
         restart_ = false;
@@ -368,9 +369,36 @@ int Application::runInteractive() {
         overlay.endFrame();
 
         if (ctx.sceneChangeRequested) {
-            sceneOverride_ = ctx.requestedScene;
-            restart_ = true;
-            running = false;
+            ctx.sceneChangeRequested = false;
+            const std::string &req = ctx.requestedScene;
+            // A composed mesh scene is rebuilt in place at the same path. Reload it on the
+            // live renderer instead of tearing the window, swapchain and device down. A
+            // different scene (or closing one) still restarts the session as before.
+            if (!req.empty() && req == ctx.sceneSpec) {
+                try {
+                    ctx.renderer.setScene(req.c_str());
+                    // The scene's actors and per-scene module state changed with the pack.
+                    stopModules(ctx);
+                    for (Module *m : modules_)
+                        m->start(ctx);
+                    title = project ? project->name + " — Vera Engine" : std::string("Vera Engine");
+                    for (const Module *m : modules_) {
+                        const std::string sub = m->windowSubtitle();
+                        if (!sub.empty())
+                            title += " — " + sub;
+                    }
+                    window.setTitle(title);
+                } catch (const std::exception &e) {
+                    std::fprintf(stderr, "vera-engine: scene reload failed (%s)\n", e.what());
+                }
+                // vera_set_scene drained every in-flight frame, so the slots are free.
+                pendingTicket.fill(0);
+                slot = 0;
+            } else {
+                sceneOverride_ = req;
+                restart_ = true;
+                running = false;
+            }
         }
 
         // Wait on previous frame in this slot
