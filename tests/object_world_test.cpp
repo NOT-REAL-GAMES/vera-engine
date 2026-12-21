@@ -95,6 +95,30 @@ int main() {
         require(r.registry.get<ActorBinding>(rChild).actor == 3u && !r.registry.get<ActorBinding>(rChild).visible, "round trip actor");
         require(r.toJson() == text, "saving a loaded world reproduces the file");
 
+        // Independent instances share a pack but retain precise IDs, local parts
+        // and different transforms when the hierarchy order changes.
+        {
+            ObjectWorld mixed;
+            mixed.environment.standalone = true;
+            const auto group = mixed.create("Folder");
+            for (uint64_t id : {9007199254740993ull, 9007199254740994ull}) {
+                auto owner = mixed.create("Cabin");
+                mixed.registry.emplace<MeshModel>(owner, MeshModel{"assets/cabin.glb", -1, 0, -1, id, "assets/cabin.vera"});
+                mixed.registry.get<Transform>(owner).position.x = double(id % 2);
+                mixed.registry.emplace<ActorBinding>(mixed.create("Door", owner), 0u, false, id);
+                if (id % 2 == 0) require(mixed.setParent(owner, group), "move instance under group");
+            }
+            const auto saved = mixed.toJson();
+            ObjectWorld again;
+            require(again.fromJson(saved, &err) && again.toJson() == saved && again.environment.standalone,
+                    "live placement IDs, part visibility, pack paths and transforms survive save/load");
+            require(!again.fromJson(R"({"objects":[{"id":1,"mesh":{"asset":"a","placement":"9"}},
+                {"id":2,"mesh":{"asset":"b","placement":"9"}}]})", &err), "duplicate placement rejected");
+            require(!again.fromJson(R"({"objects":[{"id":1,"actor":{"index":0,"placement":"7"}}]})", &err),
+                    "unowned live part rejected");
+            require(again.toJson() == saved, "bad placement on load preserves original world");
+        }
+
         // A bad file is rejected and leaves the world as it was.
         require(!r.fromJson(R"({"objects":[{"id":1,"parent":9,"name":"x"}]})", &err), "unknown parent rejected");
         require(r.roots().size() == 1, "failed load leaves the world untouched");

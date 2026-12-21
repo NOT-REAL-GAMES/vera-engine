@@ -1,5 +1,6 @@
 #include "modules/scene/scene_module.hpp"
 #include "core/imgui_overlay.hpp"
+#include "core/asset_controls.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -108,17 +109,19 @@ void SceneModule::start(core::AppContext &ctx) {
 }
 
 void SceneModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
-    if (!active_ || e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
+    if ((!active_ && ctx.imports.placements.empty() && !ctx.imports.openPreview()) || e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
         return;
     if (e.key.key == SDLK_F2 && !ctx.overlay->wantCaptureKeyboard())
         showPanel_ = !showPanel_;
 }
 
 void SceneModule::update(core::AppContext &ctx) {
-    if (!active_)
+    if (!active_ || ctx.imports.baseHidden()) {
+        if (!ctx.panelsHidden && showPanel_ && (!ctx.imports.placements.empty() || ctx.imports.openPreview())) drawPanel(ctx);
         return;
+    }
     // Taking the fly camera leaves the route.
-    if (ctx.flyMode)
+    if (ctx.flyMode || ctx.controllerFlying)
         followRoute_ = false;
     ctx.rendererCamera = followRoute_;
 #ifdef VERA_ENGINE_HAS_LIGHT_ENVIRONMENT
@@ -131,7 +134,7 @@ void SceneModule::update(core::AppContext &ctx) {
         ctx.rendererCamera = false;
     }
 #endif
-    if (showPanel_)
+    if (!ctx.panelsHidden && showPanel_)
         drawPanel(ctx);
 }
 
@@ -144,9 +147,41 @@ void SceneModule::drawPanel(core::AppContext &ctx) {
     }
     ImGui::TextUnformatted(ctx.label.c_str());
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", scenePath_.c_str());
+        ImGui::SetTooltip("%s", ctx.sceneSpec.c_str());
     ImGui::TextDisabled("%.0f FPS  |  GPU %.2f ms  |  %ux%u", ctx.fps, ctx.gpuMs, ctx.extent.width, ctx.extent.height);
     ImGui::TextDisabled("Tab or right-click: fly camera (WASD / QE / Shift, wheel = speed)");
+
+    if (auto *job = ctx.imports.queue.active(); job && job->action != core::ImportAction::Library) {
+        ImGui::SeparatorText("Import");
+        ImGui::TextWrapped("%s (read-only)  %s", job->source.filename().string().c_str(), job->stage.c_str());
+    }
+    if (!ctx.imports.openPreview()) {
+        for (auto &[id, model] : ctx.imports.placements) {
+            ImGui::PushID(&model);
+            ImGui::SeparatorText(model.source.filename().string().c_str());
+            for (uint32_t k = 0; k < model.parts.size(); ++k) {
+                auto &part = model.parts[k];
+                if (ImGui::TreeNode(&part, "%s", part.info.name[0] ? part.info.name : "Part")) {
+                    ImGui::BeginDisabled(ctx.imports.locked(id));
+                    bool visible = part.visible;
+                    if (ImGui::Checkbox("Visible", &visible)) {
+                        if (vera_asset_actor_transform(ctx.renderer.get(), id, k, part.matrix.data(), visible)) {
+                            part.visible = visible;
+                            if (ctx.imports.visibilityChanged) ctx.imports.visibilityChanged(id, k, visible);
+                        } else ctx.imports.error = vera_error();
+                    }
+                    ImGui::EndDisabled();
+                    core::drawLivePlayback(ctx, id, k, part);
+                    ImGui::TreePop();
+                }
+            }
+            ImGui::PopID();
+        }
+    }
+    if (!active_ || ctx.imports.baseHidden()) {
+        ImGui::End();
+        return;
+    }
 
     if (streamed_) {
         VeraSceneStatus s{};
@@ -209,7 +244,7 @@ void SceneModule::drawPanel(core::AppContext &ctx) {
 }
 
 void SceneModule::prepareFrame(core::AppContext &ctx, VeraFrame &f) {
-    if (!active_)
+    if (!active_ || ctx.imports.baseHidden())
         return;
     const bool useRoute = ctx.headless ? (followRoute_ && !ctx.options.hasCustomEye) : followRoute_;
     if (useRoute) {

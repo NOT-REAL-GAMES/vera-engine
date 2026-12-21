@@ -20,24 +20,23 @@ Modules are switched at configure time with `-DVERA_ENGINE_MODULE_SCENE`, `-DVER
 
 ## Build
 
-\`\`\`bash
-cmake -S /run/media/tremor/meow/vera-engine -B /run/media/tremor/meow/vera-engine/build \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DVERA_SRC_DIR=/run/media/tremor/meow/vera/.deps/voxels/src \
-  -DVERA_BUILD_DIR=/run/media/tremor/meow/vera/.deps/voxels/build \
-  -DIMGUI_DIR=/run/media/tremor/meow/vera/.deps/imgui
-cmake --build /run/media/tremor/meow/vera-engine/build -j\$(nproc)
-\`\`\`
+Build the matching [Vera](../vera) checkout first. Its headers and shared library must both provide `vera_asset_submit`. With sibling checkouts, run these commands from the engine directory.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DVERA_SRC_DIR="$PWD/../vera" -DVERA_BUILD_DIR="$PWD/../vera/build"
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
 
 ## Run
 
-\`\`\`bash
-# Interactive editor + live 3D Vera voxel viewport (Alpine Peaks default)
-/run/media/tremor/meow/vera-engine/build/vera-engine --preset alpine --rt 1 --sparse-rt
+```bash
+build/vera-engine --preset alpine
+build/vera-engine --headless-render redrock out.ppm --width 1280 --height 720
+```
 
-# Headless render of any preset or saved JSON graph
-/run/media/tremor/meow/vera-engine/build/vera-engine --headless-render redrock out.ppm --width 1280 --height 720
-\`\`\`
+The interactive editor and headless renderer start with temporal reconstruction and sparse RT at 2×4. A 16.67 ms frame budget lets the grid adapt between 2×2 and 5×4. Use `--no-sparse-rt` for full-rate lighting or `--rt 0` for raster rendering. By default the engine can start without RT on unsupported hardware.
 
 ## Mesh scenes (`--scene`)
 
@@ -58,26 +57,29 @@ The **Scene** panel (**F2**) lists authored cameras to jump to, streaming status
 
 ## Importing assets
 
-The **Assets** panel (**F4**) brings model files into the editor. Type or browse to a file and press Import, or drop the file on the window. `--import FILE` does the same from the command line and opens the result.
+Open **Assets** with **F4**. Choose an action, then drop a file on the window, browse, or paste its path and press **Import**. The project list also has **Add** and **Open** controls for packs. Interactive `--import FILE` queues **Open alone** on startup. A headless import finishes conversion before capture.
 
-- **Formats:** glTF (`.gltf`, `.glb`), OpenUSD (`.usd`, `.usda`, `.usdc`, `.usdz`), MaterialX (`.mtlx`) and existing Vera packs (`.vera`).
-- **Stored with the project:** with `--project`, the import is written to the project's assets folder as a self-contained `.vera` pack, so the project carries its own assets. Without a project the pack is written next to the source file.
-- **Project assets list:** every pack in the assets folder, with **Open** to switch the editor to it and **Startup** to make it the scene the project opens with (this writes `default_scene` in `project.json`). **Close** returns to the project's world or the empty scene.
-- **Converter:** anything other than a pack is converted by Vera's `tools/assets.py`, which needs Python with the packages in Vera's `tools/asset-requirements.txt`. The engine looks for it in the Vera source tree it was built against (`VERA_SRC_DIR` overrides) and uses `VERA_PYTHON`, a virtual environment kept with Vera, or `python3`.
+- **Add to scene** places a model in the current empty, voxel, mesh or streamed world. The Hierarchy and Inspector use the same queue for adding or replacing a Mesh component.
+- **Open alone** keeps the current world and camera active until the first lit preview is ready. Cancelling or encountering an error restores the previous view and editor state. **Close** returns to the underlying world.
+- **Just import** prepares the file without adding an object or changing the view.
 
-Vera loads one scene per renderer, so opening another asset restarts the renderer: the window closes and reopens on the new scene. Game objects stay in memory across the switch, but objects bound to the previous scene's mesh parts are dropped. An import set to **Open alone** replaces the open scene. **Add to scene**, the default, places the model next to what is already there as a mesh object (see below).
+The first preview shows the entire model at reduced detail, including its initial pose. Geometry and materials refine while you work. Preview geometry participates in the enabled lighting passes. The incoming model stays read-only and outside the saved object list until the final pack is ready for streaming. At that point clip zero starts at time zero when present. The normal camera-driven detail updates continue while you edit.
 
-## Several models in one scene (the Mesh component)
+The queue runs one conversion at a time. **Cancel** works while waiting, converting or previewing. A failed replacement leaves the previous model available. Use **Retry** to start a fresh attempt. Additions queued behind **Open alone** remember its destination. If that opening fails or is cancelled, those additions wait for a retry, explicit **Add to current scene**, or cancellation. Independent work continues.
 
-A game object can carry a **Mesh** component that names a model file (glTF, GLB, USD or MaterialX). The editor builds one Vera scene from every object that has one, so any number of models, armatures included, can be on screen together, and the same model can be used more than once.
+### Models and project files
 
-- **Adding one:** `+ Mesh` in the Hierarchy, "Add mesh..." on an object's right-click menu, Mesh under "Add component" in the Inspector, "Add to scene" in the Assets panel, or an import with "Add to scene" ticked. With a project the model file is kept under `assets/models`.
-- **Parts:** every skinned or morphing mesh of the model becomes a child object (tagged `[part]`), with its own transform and Visible box. The model's animations keep playing.
-- **Moving:** animated parts follow their object at once. Static meshes of a model are baked where the object stood, so after moving one the Hierarchy shows a "Rebuild scene" button.
-- **Rebuilding:** adding, changing or removing a mesh rebuilds the scene in the background and then restarts the renderer on it, since Vera loads one scene per renderer. The built pack is `worlds/scene.vera` in the project (a temp folder without one) and is reused on the next start when the models have not changed.
-- **Saved with the objects:** the objects file stores each mesh as `"mesh": {"asset": "assets/models/hero.glb"}`, and a project that has mesh objects opens on the built scene.
+Interactive conversion supports glTF, GLB, OpenUSD, MaterialX and existing Vera packs. Install Vera’s `tools/asset-requirements.txt` in the Python environment used by the editor, including for `.vera` imports. Set `VERA_PYTHON` to its interpreter and `VERA_SRC_DIR` to the matching renderer source tree if needed.
 
-Limits: models cannot be placed in a voxel world, existing `.vera` packs cannot be used as a Mesh (use the model file they were converted from), and `--scene` or a scene picked in the Assets panel still opens that scene alone. Building needs the same Python packages as importing. `tools/compose_scene.py` is the builder.
+Each attempt gets a separate directory. A project stores accepted versions under `<assets_dir>/imports/<name>-<unique>/final.vera`. External models and local dependencies are copied under `source/`. Put dependencies inside the source folder for project imports. Standalone sessions use `.vera-cache` beside the source or a temporary directory if that location is unwritable. Keep the final pack accessible when reopening saved objects.
+
+A Mesh has a stable placement ID, a transform and local animated parts. Save records the accepted pack and source paths relative to the project where possible. Different placements can move independently. Moving, replacing or deleting a live object leaves the renderer, modules and other game objects running. Old projects with baked mesh objects can still use the legacy scene composer.
+
+Streamed `VERAAS03` imports flatten the placements and approximate vertex colors. The editor supplies lighting and the camera. Use `--scene` to open a large native stage with authored cameras and streaming. Live stage rendering supports base color, textures and cutouts. The mixed voxel pass has no separate refractive glass pass.
+
+### Check a live import
+
+Run `VERA_IMPORT_PROFILE=1 build/vera-engine --preset alpine --import /path/to/model.glb`. Move the camera during conversion and use **F4** to queue another model. The log records the renderer and device, visible revisions, acceptance time, frame percentiles and reported memory. A live import should produce no whole-scene change request. Run `ctest --test-dir build -R 'engine-import|asset-import-job|import-queue|object-world' --output-on-failure` for generated test cases including rollback after a damaged final pack.
 
 ## Game objects
 
@@ -93,19 +95,36 @@ Point lights and the renderer:
 
 - Ray tracing is on by default (`--rt 0` turns it off), and point lights need it. They work in mesh scenes and in voxel worlds, and are positioned in world metres.
 - The **Daylight** box in the Hierarchy panel keeps the sun and sky alongside the lights. Untick it for night, where the point lights dominate. The setting is saved with the objects.
-- Vera decides at startup whether a scene can take point lights, so the engine asks for them on every ray traced scene. A scene that cannot take them with the current settings (for example `route.vera` with `--sparse-rt`) starts without, and the Inspector says so. `--no-point-lights` never asks; `--point-lights` fails at startup instead of falling back.
-- These need a Vera build that has `vera_set_daylight`. CMake prefers such a checkout when it looks for Vera, and warns at configure time when it ends up with an older one. With an older Vera, point lights replace daylight in mesh scenes, are unavailable in voxel worlds, and are only switched on when the objects file contains a light or with `--point-lights`.
-- New meshes cannot be added while running. Vera loads one scene per session, so objects you add are empties and lights; meshes come from the `--scene` file.
+- Vera decides at startup whether a scene can take point lights, so the engine asks for them on every ray traced scene. A scene that cannot take them with the current settings starts without, and the Inspector says so. `--no-point-lights` never asks; `--point-lights` fails at startup instead of falling back.
 
 ## Controls
 
-- **Tab** or **Right-Click on 3D viewport**: Toggle Fly Camera vs. Node Editor UI
-- **W A S D / Q E / Shift**: Fly camera movement (Shift = 4x faster)
-- **Scroll wheel**: Fly camera speed, in the viewport or while flying. Each notch multiplies it by 1.25, from 0.05 to 2000 m/s; it starts at 4 m/s
-- **G**: Toggle Biome Node Graph Editor window
-- **F8**: Toggle Vera RT Quality options
-- **Middle-Drag / Alt+Left-Drag**: Pan node graph canvas; **Scroll**: Zoom
-- **Right-Click Canvas**: Add node by category; **Right-Click Wire**: Disconnect link; **Delete**: Remove selected node
+### Steam Deck and gamepads
+
+The editor detects SDL3 gamepads at launch and when plugged in. Move either stick to take control of a mesh or voxel scene, even with the cursor free. Moving or lifting the camera leaves a scripted route at the current view.
+
+| Control | Camera action |
+| --- | --- |
+| Left stick | Fly forward, backward or sideways |
+| Right stick | Look around, with fine control near the center |
+| LT / RT | Descend / ascend |
+| Hold L3 | Fly at 4× speed |
+| D-pad up / down | Increase / decrease speed |
+| View (Back) | Hide or restore the editor panels and gizmos |
+| Menu (Start) | Switch between the camera and panel navigation |
+
+In panel mode, use the D-pad to move between controls, **A** to select and **B** to go back. Hold **X** and tap **LB** or **RB** to switch windows. Press **Menu** to fly again. These are the Deck and Xbox button labels. Use a trackpad or mouse for pointer gestures such as dragging graph links.
+
+If the Deck sends keyboard or mouse input from the sticks, use a Steam Input **Gamepad** layout for Vera Engine.
+
+### Keyboard and mouse
+
+- **Tab** or **right-click** in the viewport toggles mouse look.
+- **WASD** moves, **Q/E** descends or ascends, and **Shift** boosts speed 4×.
+- The **scroll wheel** over the viewport and **D-pad up/down** share the same camera speed. Each step scales it by 1.25, starting at 4 m/s and clamped to 0.05–2000 m/s.
+- **G** toggles the Biome Node Graph Editor. **F8** toggles Vera RT Quality options.
+- **Middle-drag** or **Alt + left-drag** pans the graph. **Scroll** zooms.
+- **Right-click** the canvas to add a node or a wire to disconnect it. **Delete** removes the selected node.
 
 `--frames N` quits the interactive app cleanly after N frames and prints the average GPU time of the second half, which is handy for smoke tests and quick timing.
 

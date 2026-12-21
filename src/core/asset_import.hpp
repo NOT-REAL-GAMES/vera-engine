@@ -1,10 +1,38 @@
 #pragma once
 #include <array>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace engine::core {
+
+// Preview and detail are immutable revisions available until accept or cancel.
+// On complete, source and finalPack can be retained together with accept().
+// A completed conversion can still be cancelled until the renderer accepts it.
+struct AssetImportProgress {
+    std::filesystem::path source, preview, detail, finalPack;
+    std::string stage, log;
+    bool complete = false, failed = false, cancelled = false;
+};
+
+// One conversion attempt. The caller schedules attempts and accepts the current
+// revision after its renderer handoff. Abandoned attempts clean up asynchronously.
+class AssetImportJob {
+  public:
+    explicit AssetImportJob(std::filesystem::path source, std::filesystem::path projectAssets = {},
+                            bool libraryOnly = false);
+    ~AssetImportJob();
+    AssetImportJob(const AssetImportJob &) = delete;
+    AssetImportJob &operator=(const AssetImportJob &) = delete;
+    AssetImportProgress progress() const;
+    void cancel() noexcept;
+    void accept() noexcept;
+
+  private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
 
 // Result of bringing one asset into a folder as a Vera pack.
 struct AssetImportResult {
@@ -52,9 +80,8 @@ struct ComposeResult {
     std::string log;
     std::vector<ComposedModel> models; // one per input, in order
 };
-// Build one Vera pack from several models, so they can be on screen together. Vera
-// loads one scene per renderer, so this is how a scene of several models is made.
-// Blocks until done; needs the same Python as importAsset.
+// Legacy offline composition for older projects. Interactive imports use
+// AssetImportJob and live placements. Blocks until done, using the same Python as importAsset.
 ComposeResult composeScene(const std::vector<ComposeModel> &models, const std::filesystem::path &output);
 
 // Packs under `dir`, searched recursively, sorted by path.

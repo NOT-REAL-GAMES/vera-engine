@@ -56,23 +56,25 @@ struct PointLight {
 struct ActorBinding {
     uint32_t actor = 0;
     bool visible = true;
+    uint64_t placement = 0; // nonzero makes actor an index local to this placement
 };
 
-// A model file shown at this object: the object's world transform places it. The scene
-// the renderer loads is built from every object that has one, so several models,
-// armatures included, can be on screen together. Each skinned or morphing part of the
-// model becomes a child object with an ActorBinding.
+// Accepted models carry their immutable pack and a persistent placement ID.
+// Legacy objects have placement zero and use a baked scene's actor ranges.
 struct MeshModel {
     std::string asset;   // model file (.glb, .gltf, .usd...), relative to the project or absolute
     // Where the model sits in the scene that was last built. -1 = not built yet.
     int firstActor = -1; // index of its first actor in that scene
     int actorCount = 0;
-    int staticTiles = -1; // static meshes, which only move when the scene is rebuilt
+    int staticTiles = -1;
+    uint64_t placement = 0;
+    std::string pack;
 };
 
 // Scene-wide lighting settings saved with the objects.
 struct Environment {
     bool daylight = true; // keep the sun and sky when point lights are in use
+    bool standalone = false; // opened alone, hiding the previous base
 };
 
 class ObjectWorld {
