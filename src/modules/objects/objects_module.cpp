@@ -97,10 +97,10 @@ void ObjectsModule::loadStartupFile(const core::AppOptions &o, const core::Proje
     }
 }
 
-// Objects with a Mesh component make up the scene: build one pack from their models
-// and have the renderer open it. An explicit --scene, or a scene chosen in the editor,
-// wins, and so does a headless render of a voxel world.
+// Legacy mesh records without live placement IDs still use the saved composed
+// scene. Live records restore independently after the base world starts.
 void ObjectsModule::chooseScene(const core::AppOptions &o, const core::ProjectConfig *project, core::RendererSetup &setup) {
+    setup.requiresWorld = true;
     project_ = project;
     loadStartupFile(o, project);
     if (composedPath_.empty()) {
@@ -146,7 +146,7 @@ void ObjectsModule::chooseScene(const core::AppOptions &o, const core::ProjectCo
 void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConfig *project, core::RendererSetup &setup) {
     loadStartupFile(o, project);
     VeraConfig &cfg = setup.config;
-    const bool rayTraced = cfg.scene != nullptr && (cfg.flags & VERA_ENABLE_RT) != 0;
+    const bool rayTraced = (cfg.scene || setup.requiresWorld) && (cfg.flags & VERA_ENABLE_RT) != 0;
     const bool hasLights = !world_.registry.view<PointLight>().empty();
     lightsBlockedReason_.clear();
 #ifdef VERA_ENGINE_HAS_LIGHT_ENVIRONMENT
@@ -179,7 +179,7 @@ void ObjectsModule::configure(const core::AppOptions &o, const core::ProjectConf
         std::fprintf(stderr, "vera-engine: point lights will not be rendered. %s\n", lightsBlockedReason_.c_str());
 }
 
-void ObjectsModule::start(core::AppContext &ctx) {
+void ObjectsModule::bindScene(core::AppContext &ctx) {
     sentLights_.clear();
     sentDaylight_ = -1;
     pending_ = {};
@@ -195,18 +195,55 @@ void ObjectsModule::start(core::AppContext &ctx) {
                           fs::equivalent(ctx.sceneSpec, composedPath_, ec);
     }
     staleCheckedAt_ = -1.0;
-    adoptSceneActors(ctx);
+    if (!world_.environment.standalone) adoptSceneActors(ctx);
+    restorePlacements(ctx);
 
     lightsAvailable_ = (ctx.rendererFlags & VERA_POINT_LIGHTS) != 0;
     if (!lightsAvailable_ && lightsBlockedReason_.empty())
         lightsBlockedReason_ = "This scene cannot be lit by point lights with the current render settings.";
 }
 
-// Mesh objects in hierarchy order, which is also the order they are saved and loaded in.
+void ObjectsModule::start(core::AppContext &ctx) {
+    bindScene(ctx);
+    ctx.imports.restoreEditor = [this, &ctx] {
+        if (beforeOpen_) {
+            world_ = std::move(beforeOpen_->world);
+            built_ = std::move(beforeOpen_->built);
+            selected_ = beforeOpen_->selected;
+            wantRebuild_ = beforeOpen_->wantRebuild;
+            beforeOpen_.reset();
+        } else {
+            world_.clear();
+            selected_ = kNoEntity;
+        }
+        nameBufEntity_ = eulerEntity_ = kNoEntity;
+        if (lightsAvailable_ && !sentLights_.empty()) ctx.renderer.setPointLights({});
+        bindScene(ctx);
+    };
+    ctx.imports.visibilityChanged = [this](uint64_t id, uint32_t index, bool visible) {
+        for (auto [e, part] : world_.registry.view<ActorBinding>().each())
+            if (part.placement == id && part.actor == index) part.visible = visible;
+    };
+    ctx.imports.targetMatrix = [this](const core::ImportEntry &job, core::AssetMatrix &matrix) {
+        const auto e = Entity(*job.target);
+        if (!world_.valid(e)) return false;
+        const auto *m = world_.registry.try_get<MeshModel>(e);
+        if ((m && (!m->placement || m->placement != job.placement)) || (!m && job.restore))
+            return false;
+        matrix = toRowMajor(world_.worldMatrix(e));
+        return true;
+    };
+    ctx.imports.accepted = [this](const core::ImportEntry &job, const core::LivePlacement &model) {
+        acceptPlacement(job, model);
+    };
+}
+
+// Only legacy models belong to the composer. Never bake or stale-check a live
+// placement, including the first addition and the last removal.
 std::vector<Entity> ObjectsModule::meshEntities() const {
     std::vector<Entity> out;
     auto visit = [&](auto &&self, Entity e) -> void {
-        if (world_.registry.all_of<MeshModel>(e))
+        if (const auto *m = world_.registry.try_get<MeshModel>(e); m && !m->placement)
             out.push_back(e);
         for (Entity c : world_.childrenOf(e))
             self(self, c);
@@ -274,6 +311,7 @@ void ObjectsModule::applyBuild(const std::vector<Entity> &meshes, const std::vec
     // Collect first: bindings are edited below.
     std::vector<std::pair<Entity, Entity>> parts; // (part, owner)
     for (auto [e, binding] : world_.registry.view<ActorBinding>().each()) {
+        if (binding.placement) continue;
         const Entity owner = meshOwner(e);
         if (owner != kNoEntity)
             parts.emplace_back(e, owner);
@@ -377,6 +415,10 @@ void ObjectsModule::startBuild() {
 
 void ObjectsModule::finishBuild(core::AppContext &ctx) {
     const core::ComposeResult r = buildJob_.get();
+    if (discardBuild_) {
+        discardBuild_ = false;
+        return;
+    }
     buildLog_ = r.log;
     if (!r.ok) {
         status_ = "The scene could not be built. See the log in the Inspector of a mesh object.";
@@ -388,42 +430,152 @@ void ObjectsModule::finishBuild(core::AppContext &ctx) {
     ctx.requestScene(composedPath_.string());
 }
 
-// Give target a Mesh component for modelFile, or make a new object for it.
-Entity ObjectsModule::addMesh(core::AppContext &ctx, const fs::path &modelFile, Entity target) {
-    if (!core::isModelSource(modelFile)) {
-        status_ = "'" + modelFile.filename().string() + "' is not a model file (.gltf, .glb, .usd, .usda, .usdc, .usdz, .mtlx).";
-        return kNoEntity;
+// Keep previews outside the ECS. Only an accepted placement becomes a Mesh
+// component, so saving the world mid-conversion excludes unfinished imports.
+bool ObjectsModule::addMesh(core::AppContext &ctx, const fs::path &file, Entity target) {
+    if (!core::isImportableAsset(file)) {
+        status_ = "Select a model file or Vera pack.";
+        return false;
     }
-    std::error_code ec;
-    if (!fs::is_regular_file(modelFile, ec)) {
-        status_ = "Model file not found: " + modelFile.string();
-        return kNoEntity;
+    core::ImportRequest request;
+    request.source = file;
+    if (target != kNoEntity) {
+        if (!world_.valid(target) || editingLocked(ctx, target)) return false;
+        request.target = entt::to_integral(target);
+        if (auto *m = world_.registry.try_get<MeshModel>(target)) {
+            if (!m->placement) {
+                status_ = "This mesh is baked into the original scene. Add the new mesh as a separate object.";
+                return false;
+            }
+            request.placement = m->placement;
+        }
     }
-    Entity e = target;
-    if (!world_.valid(e)) {
-        e = world_.create(modelFile.stem().string());
-        // In front of the camera, on the ground plane the camera is looking across.
-        glm::dvec3 p = ctx.camera.position + ctx.camera.forward() * 5.0;
-        p.y = std::min(p.y, ctx.camera.position.y - 1.0);
-        glm::dmat4 m(1.0);
-        m[3] = glm::dvec4(p, 1.0);
-        world_.setWorldMatrix(e, m);
-    } else if (world_.registry.all_of<MeshModel>(e)) {
-        removeMesh(e);
+    ctx.imports.queue.enqueue(std::move(request));
+    status_ = "Queued " + file.filename().string() + ". Track imports in Assets (F4).";
+    return true;
+}
+
+bool ObjectsModule::editingLocked(const core::AppContext &ctx, Entity e) const {
+    const auto *job = ctx.imports.queue.active();
+    if (!job || !job->target || !world_.valid(e)) return false;
+    const auto owner = Entity(*job->target);
+    return world_.isDescendantOf(owner, e) || world_.isDescendantOf(e, owner);
+}
+
+void ObjectsModule::restorePlacements(core::AppContext &ctx) {
+    bool open = world_.environment.standalone;
+    for (auto [e, m] : world_.registry.view<MeshModel>().each()) {
+        if (!m.placement) continue;
+        core::ImportRequest job;
+        job.source = resolveAsset(m.asset);
+        job.action = open ? core::ImportAction::Open : core::ImportAction::Add;
+        open = false;
+        job.target = entt::to_integral(e);
+        job.placement = m.placement;
+        std::error_code ec;
+        if (!m.pack.empty() && fs::is_regular_file(resolveAsset(m.pack), ec))
+            job.savedPack = resolveAsset(m.pack);
+        ctx.imports.restore(std::move(job));
     }
-    world_.registry.emplace<MeshModel>(e, MeshModel{storedAssetPath(modelFile), -1, 0, -1});
-    selected_ = e;
-    wantRebuild_ = true;
-    return e;
+}
+
+void ObjectsModule::acceptPlacement(const core::ImportEntry &job, const core::LivePlacement &live) {
+    auto &reg = world_.registry;
+    if (job.action == core::ImportAction::Open) {
+        if (!job.restore) {
+            const bool daylight = world_.environment.daylight;
+            if (!world_.environment.standalone)
+                beforeOpen_.emplace(std::move(world_), std::move(built_), selected_, wantRebuild_);
+            world_ = ObjectWorld{};
+            world_.environment.daylight = daylight;
+            world_.environment.standalone = true;
+        }
+        selected_ = nameBufEntity_ = eulerEntity_ = meshTarget_ = kNoEntity;
+        pending_ = {};
+        openMeshPopup_ = false;
+        actorInfo_.clear();
+        liveBindings_.clear();
+        actorCount_ = 0;
+        built_.clear();
+        discardBuild_ = buildJob_.valid();
+        composedActive_ = wantRebuild_ = sceneStale_ = false;
+    }
+    const auto e = job.target ? Entity(*job.target) : world_.create(job.source.stem().string());
+    if (!job.target) {
+        glm::dmat4 matrix;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                matrix[c][r] = live.matrix[size_t(r * 4 + c)];
+        world_.setWorldMatrix(e, matrix);
+    }
+    reg.emplace_or_replace<MeshModel>(e, MeshModel{storedAssetPath(live.source), -1, int(live.parts.size()), -1,
+                                                 job.placement, storedAssetPath(live.pack)});
+    std::vector<bool> bound(live.parts.size(), false);
+    std::vector<Entity> stale;
+    for (auto [child, part] : reg.view<ActorBinding>().each()) {
+        if (part.placement != job.placement) continue;
+        if (job.restore && part.actor < bound.size()) bound[part.actor] = true;
+        else stale.push_back(child);
+    }
+    for (Entity child : stale) {
+        if (world_.childrenOf(child).empty()) world_.destroy(child);
+        else reg.remove<ActorBinding>(child);
+    }
+    for (uint32_t i = 0; i < live.parts.size(); ++i) {
+        if (bound[i]) continue;
+        const auto *name = live.parts[i].info.name;
+        const auto child = world_.create(name[0] ? std::string(name) : "Part " + std::to_string(i), e);
+        reg.emplace<ActorBinding>(child, i, true, job.placement);
+    }
+    status_ = "Ready: " + job.source.filename().string();
+}
+
+void ObjectsModule::syncPlacements(core::AppContext &ctx) {
+    auto &imports = ctx.imports;
+    auto *renderer = ctx.renderer.get();
+    for (auto [e, m, wt] : world_.registry.view<MeshModel, WorldTransform>().each()) {
+        if (!m.placement || imports.locked(m.placement)) continue;
+        auto found = imports.placements.find(m.placement);
+        if (found == imports.placements.end()) continue;
+        auto &model = found->second;
+        const auto matrix = toRowMajor(wt.matrix);
+        if (model.matrix != matrix) {
+            if (vera_asset_transform(renderer, m.placement, matrix.data())) model.matrix = matrix;
+            else status_ = vera_error();
+        }
+    }
+    for (auto [e, part] : world_.registry.view<ActorBinding>().each()) {
+        if (!part.placement || imports.locked(part.placement)) continue;
+        auto found = imports.placements.find(part.placement);
+        if (found == imports.placements.end() || part.actor >= found->second.parts.size()) continue;
+        auto &saved = found->second.parts[part.actor];
+        // Compose relative to the owning mesh, avoiding a matrix inverse when
+        // an ancestor or the mesh itself has zero scale.
+        glm::dmat4 relative(1.0);
+        for (auto p = e; world_.valid(p); p = world_.parentOf(p)) {
+            const auto *m = world_.registry.try_get<MeshModel>(p);
+            if (m && m->placement == part.placement) break;
+            relative = world_.registry.get<Transform>(p).matrix() * relative;
+        }
+        const auto matrix = toRowMajor(relative);
+        if (matrix != saved.matrix || saved.visible != part.visible) {
+            if (vera_asset_actor_transform(renderer, part.placement, part.actor, matrix.data(), part.visible)) {
+                saved.matrix = matrix;
+                saved.visible = part.visible;
+            } else status_ = vera_error();
+        }
+    }
 }
 
 // Take the Mesh component off e, with the part objects that came from it.
-void ObjectsModule::removeMesh(Entity e) {
+void ObjectsModule::removeMesh(core::AppContext &ctx, Entity e) {
     if (!world_.valid(e) || !world_.registry.all_of<MeshModel>(e))
         return;
+    const auto id = world_.registry.get<MeshModel>(e).placement;
+    if (editingLocked(ctx, e) || (id && !ctx.imports.remove(ctx, id))) return;
     std::vector<Entity> parts;
     for (auto [part, binding] : world_.registry.view<ActorBinding>().each())
-        if (part != e && meshOwner(part) == e)
+        if (part != e && binding.placement == id && meshOwner(part) == e)
             parts.push_back(part);
     for (Entity part : parts) {
         if (!world_.valid(part))
@@ -435,7 +587,7 @@ void ObjectsModule::removeMesh(Entity e) {
             world_.registry.remove<ActorBinding>(part);
     }
     world_.registry.remove<MeshModel>(e);
-    wantRebuild_ = true;
+    if (!id) wantRebuild_ = true;
 }
 
 // Make sure every actor of the renderer's scene is driven by exactly one object.
@@ -447,6 +599,7 @@ void ObjectsModule::adoptSceneActors(core::AppContext &ctx) {
     std::vector<uint8_t> bound(actorCount_, 0);
     std::vector<Entity> stale;
     for (auto [e, binding] : world_.registry.view<ActorBinding>().each()) {
+        if (binding.placement) continue;
         const Entity owner = meshOwner(e);
         if ((owner != kNoEntity) != composedActive_)
             continue; // belongs to a scene that is not open
@@ -511,6 +664,10 @@ bool ObjectsModule::canDelete(Entity e) const {
 void ObjectsModule::applyPending(core::AppContext &ctx) {
     const Pending p = pending_;
     pending_ = {};
+    if (editingLocked(ctx, p.a) || editingLocked(ctx, p.b)) {
+        status_ = "This object is locked until its import finishes.";
+        return;
+    }
     switch (p.kind) {
     case Pending::None:
         break;
@@ -541,12 +698,18 @@ void ObjectsModule::applyPending(core::AppContext &ctx) {
             bool hadMesh = false;
             for (Entity m : meshEntities())
                 hadMesh = hadMesh || world_.isDescendantOf(m, p.a);
+            for (auto [e, m] : world_.registry.view<MeshModel>().each())
+                if (m.placement && world_.isDescendantOf(e, p.a) && !ctx.imports.remove(ctx, m.placement)) return;
             world_.destroy(p.a);
             std::erase_if(liveBindings_, [&](Entity e) { return !world_.valid(e); });
             wantRebuild_ = wantRebuild_ || hadMesh;
         }
         break;
     case Pending::Reparent:
+        if (world_.valid(p.a) && world_.registry.all_of<ActorBinding>(p.a)) {
+            status_ = "Mesh parts stay with their owning model.";
+            break;
+        }
         if (!world_.setParent(p.a, p.b))
             status_ = "An object cannot be placed under itself.";
         break;
@@ -555,10 +718,11 @@ void ObjectsModule::applyPending(core::AppContext &ctx) {
 
 void ObjectsModule::syncToRenderer(core::AppContext &ctx) {
     world_.updateWorldTransforms();
+    syncPlacements(ctx);
 
     std::vector<uint8_t> driven(actorCount_, 0);
     for (auto [e, binding, wt] : world_.registry.view<ActorBinding, WorldTransform>().each()) {
-        if (binding.actor >= actorCount_ || !liveBindings_.contains(e))
+        if (binding.placement || binding.actor >= actorCount_ || !liveBindings_.contains(e))
             continue;
         driven[binding.actor] = 1;
         const std::array<float, 16> m = toRowMajor(wt.matrix);
@@ -625,13 +789,35 @@ bool ObjectsModule::saveTo(const std::filesystem::path &file) {
 
 bool ObjectsModule::loadFrom(const std::filesystem::path &file, core::AppContext &ctx) {
     std::string err;
-    if (!world_.load(file, &err)) {
+    if (ctx.imports.busy() || buildJob_.valid()) {
+        status_ = "Finish or cancel the pending jobs before loading another objects file.";
+        return false;
+    }
+    ObjectWorld loaded;
+    if (!loaded.load(file, &err)) {
         status_ = "Load failed: " + err;
         return false;
     }
+    const bool returnToBase = ctx.imports.baseHidden() && !loaded.environment.standalone;
+    if (returnToBase && !ctx.imports.close(ctx, false)) return false;
+    world_ = std::move(loaded);
     selected_ = kNoEntity;
     nameBufEntity_ = eulerEntity_ = kNoEntity;
-    adoptSceneActors(ctx);
+    if (returnToBase) {
+        beforeOpen_.reset();
+        bindScene(ctx);
+        status_ = "Loaded " + file.filename().string();
+        return true;
+    }
+    ctx.imports.queue.newScene();
+    std::unordered_set<uint64_t> retained;
+    for (auto [e, m] : world_.registry.view<MeshModel>().each()) retained.insert(m.placement);
+    std::vector<uint64_t> removed;
+    for (auto &[id, model] : ctx.imports.placements)
+        if (!retained.contains(id)) removed.push_back(id);
+    for (auto id : removed) ctx.imports.remove(ctx, id);
+    restorePlacements(ctx);
+    if (!world_.environment.standalone) adoptSceneActors(ctx);
     // Other mesh objects than the open scene was built from: build it again.
     wantRebuild_ = !meshEntities().empty() && !(composedActive_ && matchesBuilt());
     status_ = "Loaded " + file.filename().string();
@@ -639,7 +825,7 @@ bool ObjectsModule::loadFrom(const std::filesystem::path &file, core::AppContext
 }
 
 void ObjectsModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
-    if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
+    if (ctx.imports.openPreview() || e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
         return;
     const bool typing = ctx.overlay->wantCaptureKeyboard();
     if (e.key.key == SDLK_F3) {
@@ -654,20 +840,17 @@ void ObjectsModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
 }
 
 void ObjectsModule::update(core::AppContext &ctx) {
-    // Models other modules asked to have in the scene (the Assets panel).
-    for (const std::string &file : ctx.pendingModels)
-        addMesh(ctx, file, kNoEntity);
-    ctx.pendingModels.clear();
+    if (ctx.imports.openPreview()) return;
 
     if (!world_.valid(selected_))
         selected_ = kNoEntity;
     drawEditor(ctx);
     applyPending(ctx);
 
-    if (buildJob_.valid()) {
+    if (!ctx.imports.busy() && buildJob_.valid()) {
         if (buildJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
             finishBuild(ctx);
-    } else if (wantRebuild_) {
+    } else if (!ctx.imports.busy() && wantRebuild_) {
         if (!meshEntities().empty()) {
             startBuild();
         } else {
@@ -690,6 +873,8 @@ void ObjectsModule::stop(core::AppContext &) {
         buildJob_.wait();
 }
 
-void ObjectsModule::prepareFrame(core::AppContext &ctx, VeraFrame &) { syncToRenderer(ctx); }
+void ObjectsModule::prepareFrame(core::AppContext &ctx, VeraFrame &) {
+    if (!ctx.imports.openPreview()) syncToRenderer(ctx);
+}
 
 } // namespace engine::objects

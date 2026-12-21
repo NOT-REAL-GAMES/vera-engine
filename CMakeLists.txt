@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Portable discovery of Vera source & build directories
-set(VERA_SRC_DIR "" CACHE PATH "Path to Vera source directory (voxels branch)")
+set(VERA_SRC_DIR "" CACHE PATH "Path to Vera source directory with live asset support")
 set(VERA_BUILD_DIR "" CACHE PATH "Path to Vera build directory containing libvera")
 set(IMGUI_DIR "" CACHE PATH "Optional path to existing Dear ImGui checkout (auto-fetched if unset)")
 
@@ -14,9 +14,7 @@ if(NOT VERA_SRC_DIR)
     if(DEFINED ENV{VERA_SRC_DIR} AND EXISTS "$ENV{VERA_SRC_DIR}/include/vera/vera.h")
         set(VERA_SRC_DIR "$ENV{VERA_SRC_DIR}")
     else()
-        # Take the first checkout whose header has the current light API
-        # (vera_set_daylight), so a stale side checkout does not shadow an up to date
-        # one. Failing that, take the first checkout found.
+        # Prefer the matching live-asset API over stale side checkouts.
         set(_vera_fallback "")
         foreach(_cand
             "${CMAKE_CURRENT_SOURCE_DIR}/../vera"
@@ -27,8 +25,8 @@ if(NOT VERA_SRC_DIR)
                 if(NOT _vera_fallback)
                     get_filename_component(_vera_fallback "${_cand}" REALPATH)
                 endif()
-                file(STRINGS "${_cand}/include/vera/vera.h" _cand_current REGEX "vera_set_daylight")
-                if(_cand_current)
+                file(STRINGS "${_cand}/include/vera/vera.h" _cand_current REGEX "vera_asset_submit")
+                if(_cand_current AND EXISTS "${_cand}/include/vera/gamepad.hpp")
                     get_filename_component(VERA_SRC_DIR "${_cand}" REALPATH)
                     break()
                 endif()
@@ -43,7 +41,12 @@ endif()
 if(NOT VERA_SRC_DIR OR NOT EXISTS "${VERA_SRC_DIR}/include/vera/vera.h")
     message(FATAL_ERROR
         "Could not locate Vera headers (include/vera/vera.h).\n"
-        "Pass -DVERA_SRC_DIR=/path/to/vera (checked out on the voxels branch / PR #11).")
+        "Pass -DVERA_SRC_DIR=/path/to/vera with live asset support.")
+endif()
+
+file(STRINGS "${VERA_SRC_DIR}/include/vera/vera.h" _vera_live_api REGEX "vera_asset_submit")
+if(NOT _vera_live_api OR NOT EXISTS "${VERA_SRC_DIR}/include/vera/gamepad.hpp")
+    message(FATAL_ERROR "Vera Engine needs the live import API and gamepad header. Build the matching renderer and set VERA_SRC_DIR and VERA_BUILD_DIR.")
 endif()
 
 if(NOT VERA_BUILD_DIR)
@@ -51,8 +54,8 @@ if(NOT VERA_BUILD_DIR)
         set(VERA_BUILD_DIR "$ENV{VERA_BUILD_DIR}")
     else()
         foreach(_cand
-            "${VERA_SRC_DIR}/../build"
             "${VERA_SRC_DIR}/build"
+            "${VERA_SRC_DIR}/../build"
             "${VERA_SRC_DIR}/build-release"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vera/build"
             # Merun umbrella layout: <Merun>/extern/vera-engine + <Merun>/build/vera
@@ -193,6 +196,7 @@ target_compile_options(engine_base PRIVATE -Wall -Wextra)
 # ImGui overlay. General purpose, with no voxel or biome knowledge.
 add_library(engine_core STATIC
     src/core/app.cpp
+    src/core/live_imports.cpp
     src/core/window.cpp
     src/core/swapchain.cpp
 )
@@ -247,9 +251,17 @@ if(VERA_ENGINE_MODULE_ASSETS AND VERA_ENGINE_MODULE_SCENE)
     target_sources(vera-engine PRIVATE src/modules/assets/assets_module.cpp)
     target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_ASSETS)
 endif()
+include(CTest)
+if(VERA_ENGINE_MODULE_OBJECTS OR BUILD_TESTING)
+    add_library(engine_object_editor STATIC src/modules/objects/objects_module.cpp src/modules/objects/objects_editor.cpp)
+    target_link_libraries(engine_object_editor PUBLIC engine_core engine_objects engine_imguizmo)
+    target_compile_options(engine_object_editor PRIVATE -Wall -Wextra)
+    if(VERA_HAS_LIGHT_ENVIRONMENT)
+        target_compile_definitions(engine_object_editor PRIVATE VERA_ENGINE_HAS_LIGHT_ENVIRONMENT)
+    endif()
+endif()
 if(VERA_ENGINE_MODULE_OBJECTS)
-    target_sources(vera-engine PRIVATE src/modules/objects/objects_module.cpp src/modules/objects/objects_editor.cpp)
-    target_link_libraries(vera-engine PRIVATE engine_objects engine_imguizmo)
+    target_link_libraries(vera-engine PRIVATE engine_object_editor)
     target_compile_definitions(vera-engine PRIVATE VERA_ENGINE_MODULE_OBJECTS)
 endif()
 if(VERA_HAS_LIGHT_ENVIRONMENT)
@@ -262,8 +274,24 @@ set_target_properties(vera-engine PROPERTIES
 target_compile_options(vera-engine PRIVATE -Wall -Wextra)
 
 # Automated tests
-include(CTest)
 if(BUILD_TESTING)
+    add_executable(gamepad-test tests/gamepad_test.cpp)
+    target_link_libraries(gamepad-test PRIVATE engine_core)
+    add_test(NAME gamepad COMMAND gamepad-test)
+
+    add_executable(engine-import-test tests/engine_import_test.cpp)
+    target_link_libraries(engine-import-test PRIVATE engine_object_editor)
+    set_target_properties(engine-import-test PROPERTIES BUILD_RPATH "${VERA_LIB_DIR}")
+    add_test(NAME engine-import COMMAND engine-import-test)
+
+    add_executable(asset-import-job-test tests/asset_import_job_test.cpp)
+    target_link_libraries(asset-import-job-test PRIVATE engine_base Threads::Threads)
+    add_test(NAME asset-import-job COMMAND asset-import-job-test)
+
+    add_executable(import-queue-test tests/import_queue_test.cpp)
+    target_link_libraries(import-queue-test PRIVATE engine_base)
+    add_test(NAME import-queue COMMAND import-queue-test)
+
     add_executable(biome-graph-test tests/biome_graph_test.cpp)
     target_link_libraries(biome-graph-test PRIVATE biome_graph)
     set_target_properties(biome-graph-test PROPERTIES BUILD_RPATH "${VERA_LIB_DIR}")

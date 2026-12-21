@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace engine::objects {
 namespace json = engine::core::json;
@@ -176,6 +177,16 @@ double numberOr(const json::Value *v, double fallback) {
     return (v && v->type == json::Value::Number) ? v->num : fallback;
 }
 
+// JSON numbers cannot describe all placement IDs exactly.
+bool placementId(const json::Value &value, uint64_t &id) {
+    auto field = value.get("placement");
+    if (!field) return true;
+    if (field->type != json::Value::String) return false;
+    auto end = field->str.data() + field->str.size();
+    auto result = std::from_chars(field->str.data(), end, id);
+    return result.ec == std::errc() && result.ptr == end && id != 0;
+}
+
 bool boolOr(const json::Value *v, bool fallback) { return (v && v->type == json::Value::Bool) ? v->b : fallback; }
 
 } // namespace
@@ -195,7 +206,7 @@ std::string ObjectWorld::toJson() const {
 
     std::ostringstream os;
     os << "{\n  \"version\": 1,\n  \"environment\": {\"daylight\": " << (environment.daylight ? "true" : "false")
-       << "},\n  \"objects\": [";
+       << (environment.standalone ? ", \"standalone\": true" : "") << "},\n  \"objects\": [";
     for (size_t k = 0; k < order.size(); ++k) {
         const Entity e = order[k];
         const Transform &t = registry.get<Transform>(e);
@@ -218,12 +229,21 @@ std::string ObjectWorld::toJson() const {
             writeNumber(os, l->radius);
             os << ", \"enabled\": " << (l->enabled ? "true" : "false") << "}";
         }
-        if (const MeshModel *m = registry.try_get<MeshModel>(e))
-            os << ",\n     \"mesh\": {\"asset\": " << json::quote(m->asset) << ", \"first_actor\": " << m->firstActor
-               << ", \"actor_count\": " << m->actorCount << ", \"static_tiles\": " << m->staticTiles << "}";
-        if (const ActorBinding *a = registry.try_get<ActorBinding>(e))
-            os << ",\n     \"actor\": {\"index\": " << a->actor << ", \"visible\": " << (a->visible ? "true" : "false")
-               << "}";
+        if (const MeshModel *m = registry.try_get<MeshModel>(e)) {
+            os << ",\n     \"mesh\": {\"asset\": " << json::quote(m->asset);
+            if (m->placement) {
+                os << ", \"placement\": \"" << m->placement << "\", \"pack\": " << json::quote(m->pack);
+            } else {
+                os << ", \"first_actor\": " << m->firstActor << ", \"actor_count\": " << m->actorCount
+                   << ", \"static_tiles\": " << m->staticTiles;
+            }
+            os << "}";
+        }
+        if (const ActorBinding *a = registry.try_get<ActorBinding>(e)) {
+            os << ",\n     \"actor\": {\"index\": " << a->actor << ", \"visible\": " << (a->visible ? "true" : "false");
+            if (a->placement) os << ", \"placement\": \"" << a->placement << "\"";
+            os << "}";
+        }
         os << "}";
     }
     os << "\n  ]\n}\n";
@@ -246,6 +266,8 @@ bool ObjectWorld::fromJson(const std::string &text, std::string *error) {
     // Build into a scratch world so a bad file leaves this one untouched.
     ObjectWorld loaded;
     std::unordered_map<int, Entity> byId;
+    std::unordered_map<uint64_t, Entity> placements;
+    std::unordered_map<uint64_t, std::unordered_set<uint32_t>> parts;
     for (const json::Value &o : objects->arr) {
         if (o.type != json::Value::Object)
             return fail("each entry of \"objects\" must be an object");
@@ -288,21 +310,34 @@ bool ObjectWorld::fromJson(const std::string &text, std::string *error) {
                 return fail("object " + std::to_string(id) + " has a mesh without an asset");
             MeshModel &mm = loaded.registry.emplace<MeshModel>(e);
             mm.asset = asset->str;
+            if (!placementId(*m, mm.placement)) return fail("invalid mesh placement");
+            if (mm.placement) {
+                if (!placements.emplace(mm.placement, e).second) return fail("duplicate mesh placement");
+                if (auto pack = m->get("pack"); pack && pack->type == json::Value::String)
+                    mm.pack = pack->str;
+            }
             mm.firstActor = int(numberOr(m->get("first_actor"), -1.0));
             mm.actorCount = int(numberOr(m->get("actor_count"), 0.0));
             mm.staticTiles = int(numberOr(m->get("static_tiles"), -1.0));
         }
         if (const json::Value *a = o.get("actor"); a && a->type == json::Value::Object) {
             const double index = numberOr(a->get("index"), -1.0);
-            if (index < 0.0)
+            if (index < 0.0 || index > UINT32_MAX || std::floor(index) != index)
                 return fail("object " + std::to_string(id) + " has an actor without an index");
             ActorBinding &ab = loaded.registry.emplace<ActorBinding>(e);
             ab.actor = uint32_t(index);
             ab.visible = boolOr(a->get("visible"), true);
+            if (!placementId(*a, ab.placement)) return fail("invalid part placement");
+            if (ab.placement && (!placements.contains(ab.placement) ||
+                !loaded.isDescendantOf(parent, placements.at(ab.placement)) ||
+                !parts[ab.placement].insert(ab.actor).second))
+                return fail("a mesh part needs a unique local index under its placement");
         }
     }
-    if (const json::Value *env = root.get("environment"); env && env->type == json::Value::Object)
+    if (const json::Value *env = root.get("environment"); env && env->type == json::Value::Object) {
         loaded.environment.daylight = boolOr(env->get("daylight"), true);
+        loaded.environment.standalone = boolOr(env->get("standalone"), false);
+    }
     loaded.updateWorldTransforms();
     environment = loaded.environment;
     registry = std::move(loaded.registry);

@@ -1,6 +1,7 @@
 // Editor UI for game objects: hierarchy tree, inspector and viewport gizmos.
 #include "modules/objects/objects_module.hpp"
 #include "core/fly_camera.hpp"
+#include "core/asset_controls.hpp"
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -89,6 +90,10 @@ void ObjectsModule::drawInspector(core::AppContext &ctx) {
     const Entity e = selected_;
     entt::registry &reg = world_.registry;
 
+    const bool locked = editingLocked(ctx, e);
+    if (locked) ImGui::TextWrapped("Read-only until the mesh import finishes.");
+    ImGui::BeginDisabled(locked);
+
     // Name
     if (nameBufEntity_ != e) {
         std::snprintf(nameBuf_, sizeof(nameBuf_), "%s", reg.get<Name>(e).value.c_str());
@@ -141,21 +146,24 @@ void ObjectsModule::drawInspector(core::AppContext &ctx) {
         ImGui::TextUnformatted(std::filesystem::path(mesh->asset).filename().string().c_str());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", resolveAsset(mesh->asset).string().c_str());
-        if (mesh->firstActor < 0) {
+        if (mesh->placement) {
+            if (ctx.imports.placements.contains(mesh->placement))
+                ImGui::TextDisabled("Live mesh with %d animated part(s)", mesh->actorCount);
+            else ImGui::TextDisabled("Loading. See Assets (F4).");
+        } else if (mesh->firstActor < 0) {
             ImGui::TextDisabled("Not in the built scene yet.");
         } else {
             ImGui::TextDisabled("%d animated part(s), %d static mesh(es)", mesh->actorCount, mesh->staticTiles);
             if (mesh->staticTiles > 0)
                 ImGui::TextDisabled("Animated parts follow this object at once. Static meshes move when the scene is rebuilt.");
         }
-        if (!composedActive_)
+        if (!mesh->placement && !composedActive_)
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Another scene is open, so this mesh is not shown. Rebuild the scene to show it.");
         ImGui::PopTextWrapPos();
         ImGui::BeginDisabled(buildJob_.valid());
-        if (ImGui::SmallButton("Rebuild scene"))
+        if (!mesh->placement && ImGui::SmallButton("Rebuild scene"))
             wantRebuild_ = true;
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Change...")) {
+        if (mesh->placement && ImGui::SmallButton("Change...")) {
             meshTarget_ = e;
             openMeshPopup_ = true;
         }
@@ -169,11 +177,15 @@ void ObjectsModule::drawInspector(core::AppContext &ctx) {
             ImGui::TreePop();
         }
         if (remove)
-            removeMesh(e);
+            removeMesh(ctx, e);
     }
     if (ActorBinding *actor = reg.try_get<ActorBinding>(e)) {
         ImGui::SeparatorText("Mesh part");
-        if (actor->actor < actorInfo_.size()) {
+        if (actor->placement) {
+            auto found = ctx.imports.placements.find(actor->placement);
+            if (found != ctx.imports.placements.end() && actor->actor < found->second.parts.size())
+                core::drawLivePlayback(ctx, actor->placement, actor->actor, found->second.parts[actor->actor]);
+        } else if (actor->actor < actorInfo_.size()) {
             const VeraActorInfo &info = actorInfo_[actor->actor];
             if (liveBindings_.contains(e))
                 ImGui::TextDisabled("Scene part %u: %s", actor->actor, info.name[0] ? info.name : "(unnamed)");
@@ -193,7 +205,7 @@ void ObjectsModule::drawInspector(core::AppContext &ctx) {
         }
         ImGui::EndCombo();
     }
-    (void)ctx;
+    ImGui::EndDisabled();
 }
 
 void ObjectsModule::drawGizmo(core::AppContext &ctx) {
@@ -233,7 +245,7 @@ void ObjectsModule::drawGizmo(core::AppContext &ctx) {
         }
     }
 
-    if (world_.valid(selected_)) {
+    if (world_.valid(selected_) && !editingLocked(ctx, selected_)) {
         // Work relative to the camera so float precision holds far from the origin.
         glm::dmat4 world = world_.worldMatrix(selected_);
         world[3] -= glm::dvec4(camPos, 0.0);
@@ -279,17 +291,17 @@ void ObjectsModule::drawMeshPopup(core::AppContext &ctx) {
     }
     ImGui::TextUnformatted("Model file");
     ImGui::SetNextItemWidth(360.0f);
-    ImGui::InputTextWithHint("##mesh-path", ".glb, .gltf, .usd, .mtlx", meshPathBuf_, sizeof(meshPathBuf_));
+    ImGui::InputTextWithHint("##mesh-path", ".glb, .gltf, .usd, .mtlx, .vera", meshPathBuf_, sizeof(meshPathBuf_));
     ImGui::SameLine();
     ImGui::BeginDisabled(meshPathBuf_[0] == '\0');
     if (ImGui::Button("Add"))
         chosen = meshPathBuf_;
     ImGui::EndDisabled();
-    ImGui::TextDisabled("Adding a mesh rebuilds the scene, which restarts the renderer.");
+    ImGui::TextDisabled("The model stays read-only while it loads. See Assets (F4).");
     if (!chosen.empty()) {
         if (project_ && chosen.is_relative() && !std::filesystem::exists(chosen))
             chosen = project_->projectDir / chosen;
-        if (addMesh(ctx, chosen, meshTarget_) != kNoEntity)
+        if (addMesh(ctx, chosen, meshTarget_))
             ImGui::CloseCurrentPopup();
     }
     if (ImGui::Button("Cancel"))
@@ -298,10 +310,11 @@ void ObjectsModule::drawMeshPopup(core::AppContext &ctx) {
 }
 
 void ObjectsModule::drawEditor(core::AppContext &ctx) {
+    hierarchyHovered_ = false;
+    if (ctx.panelsHidden) return;
     // Gizmos project with the fly camera, so they only line up when it is the one rendering.
     if (!ctx.rendererCamera)
         drawGizmo(ctx);
-    hierarchyHovered_ = false;
     if (!showPanels_)
         return;
 

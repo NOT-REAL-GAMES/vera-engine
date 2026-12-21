@@ -1,22 +1,8 @@
 #include "modules/voxel/voxel_module.hpp"
+#include "core/empty_scene.hpp"
 #include <stdexcept>
 
 namespace engine::voxel {
-
-namespace {
-
-// Generator for the empty scene: no ground, no water, every voxel air.
-void emptyColumn(void *, float, float, VeraVoxelColumn *out) {
-    *out = VeraVoxelColumn{};
-    out->height = -4096.0f;
-    out->water_level = -1.0e6f;
-}
-
-uint8_t emptyVoxel(void *, float, float, float, const VeraVoxelColumn *, float, uint32_t) {
-    return 0;
-}
-
-} // namespace
 
 void VoxelModule::configure(const core::AppOptions &o, const core::ProjectConfig *project, core::RendererSetup &setup) {
     active_ = (setup.config.scene == nullptr);
@@ -37,17 +23,8 @@ void VoxelModule::start(core::AppContext &ctx) {
     if (!active_)
         return;
     renderer_ = &ctx.renderer;
-    if (empty_) {
-        VeraVoxelGenerator gen{};
-        gen.eval_column = emptyColumn;
-        gen.eval_voxel = emptyVoxel;
-        gen.default_water_level = -1.0e6f;
-        gen.generation = 1;
-        renderer_->setVoxelGenerator(&gen);
-        ctx.label = "Empty scene";
-        if (!ctx.options.hasCustomEye)
-            ctx.camera.lookAt({0.0, 1.5, 5.0}, {0.0, 1.0, 0.0});
-    }
+    if (empty_)
+        core::startEmptyScene(ctx);
 }
 
 void VoxelModule::stop(core::AppContext &) {

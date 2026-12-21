@@ -19,6 +19,7 @@ class ImGuiOverlay {
     std::array<VkFence, VERA_IN_FLIGHT> fences_{};
     std::array<VkSemaphore, VERA_IN_FLIGHT> ready_{};
     bool initialized_ = false;
+    SDL_Gamepad *navigationPad_ = nullptr;
 
     static void checkVk(VkResult r, const char *op) {
         if (r != VK_SUCCESS)
@@ -71,6 +72,9 @@ class ImGuiOverlay {
 
         if (!ImGui_ImplSDL3_InitForVulkan(window))
             throw std::runtime_error("ImGui_ImplSDL3_InitForVulkan failed");
+        // SceneGamepads owns the handles. Don't let ImGui open the camera pad too.
+        ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
+        navigationPad_ = nullptr;
 
         VkPipelineRenderingCreateInfoKHR renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
         renderingInfo.colorAttachmentCount = 1;
@@ -123,7 +127,16 @@ class ImGuiOverlay {
             ImGui_ImplSDL3_ProcessEvent(&e);
     }
 
-    void beginFrame() {
+    void beginFrame(SDL_Gamepad *editorPad) {
+        if (navigationPad_ != editorPad) {
+            navigationPad_ = editorPad;
+            ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, &navigationPad_, editorPad ? 1 : 0);
+            auto &io = ImGui::GetIO();
+            if (editorPad)
+                io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+            else
+                io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+        }
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();

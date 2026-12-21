@@ -29,6 +29,11 @@ class ObjectsModule final : public core::Module {
 
     ObjectWorld &world() noexcept { return world_; }
 
+    // Programmatic imports use the same queue and editing guards as the UI.
+    bool addMesh(core::AppContext &, const std::filesystem::path &modelFile, Entity target);
+    void removeMesh(core::AppContext &, Entity e);
+    bool loadFrom(const std::filesystem::path &, core::AppContext &);
+
   private:
     enum class GizmoOp { Move, Rotate, Scale };
     struct Pending {
@@ -68,7 +73,7 @@ class ObjectsModule final : public core::Module {
     std::string status_;
     Pending pending_;
 
-    // --- Scene built from Mesh components ---
+    // --- Legacy scene built from baked Mesh components only ---
     // One model of the composed pack on disk, as it was when the pack was built.
     struct BuiltModel {
         std::string assetKey; // file identity: path, size and modification time
@@ -77,6 +82,14 @@ class ObjectsModule final : public core::Module {
     };
     const core::ProjectConfig *project_ = nullptr;
     std::filesystem::path composedPath_; // the pack built from the Mesh components
+    struct BaseEditor {
+        ObjectWorld world;
+        std::vector<BuiltModel> built;
+        Entity selected;
+        bool wantRebuild;
+    };
+    std::optional<BaseEditor> beforeOpen_;
+    bool discardBuild_ = false;
     std::vector<BuiltModel> built_;      // what that pack holds
     bool composedActive_ = false;        // the renderer has that pack open
     bool wantRebuild_ = false;
@@ -106,8 +119,11 @@ class ObjectsModule final : public core::Module {
     void writeManifest() const;
     void startBuild();
     void finishBuild(core::AppContext &);
-    Entity addMesh(core::AppContext &, const std::filesystem::path &modelFile, Entity target);
-    void removeMesh(Entity e);
+    void bindScene(core::AppContext &);
+    void restorePlacements(core::AppContext &);
+    void acceptPlacement(const core::ImportEntry &, const core::LivePlacement &);
+    void syncPlacements(core::AppContext &);
+    bool editingLocked(const core::AppContext &, Entity) const;
     bool canDelete(Entity e) const;
     void drawMeshPopup(core::AppContext &);
 
@@ -115,7 +131,6 @@ class ObjectsModule final : public core::Module {
     void syncToRenderer(core::AppContext &);
     void applyPending(core::AppContext &);
     bool saveTo(const std::filesystem::path &);
-    bool loadFrom(const std::filesystem::path &, core::AppContext &);
 
     // objects_editor.cpp
     void drawEditor(core::AppContext &);

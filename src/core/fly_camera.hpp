@@ -54,21 +54,25 @@ struct FlyCamera {
         speed = std::clamp(speed * std::pow(kSpeedStep, notches), kMinSpeed, kMaxSpeed);
     }
 
+    void turn(double dxRadians, double dyRadians) noexcept {
+        yaw += dxRadians;
+        pitch = std::clamp(pitch - dyRadians, -1.48, 1.48);
+    }
+
     void look(double dxPixels, double dyPixels) noexcept {
-        yaw += dxPixels * lookSensitivity;
-        pitch = std::clamp(pitch - dyPixels * lookSensitivity, -1.48, 1.48);
+        turn(dxPixels * lookSensitivity, dyPixels * lookSensitivity);
+    }
+
+    void move(double ahead, double strafe, double lift, bool fast, double dt) noexcept {
+        const glm::dvec3 fwd = forward();
+        const glm::dvec3 right = glm::normalize(glm::cross(fwd, glm::dvec3(0.0, 1.0, 0.0)));
+        const double step = speed * (fast ? fastMultiplier : 1.0) * dt;
+        position += (ahead * fwd + strafe * right) * step;
+        position.y += lift * step;
     }
 
     void move(const MoveInput &in, double dt) noexcept {
-        const glm::dvec3 fwd = forward();
-        const glm::dvec3 right = glm::normalize(glm::cross(fwd, glm::dvec3(0.0, 1.0, 0.0)));
-        const double step = speed * (in.fast ? fastMultiplier : 1.0) * dt;
-        if (in.forward) position += fwd * step;
-        if (in.back) position -= fwd * step;
-        if (in.right) position += right * step;
-        if (in.left) position -= right * step;
-        if (in.up) position.y += step;
-        if (in.down) position.y -= step;
+        move(in.forward - in.back, in.right - in.left, in.up - in.down, in.fast, dt);
     }
 };
 

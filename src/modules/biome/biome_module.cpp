@@ -147,7 +147,10 @@ void BiomeModule::startHeadless(core::AppContext &ctx) {
         if (std::filesystem::exists(rel))
             target = rel.string();
     }
-    BiomeGraph g = loadGraph(target, o.seed);
+    // A saved mixed world can reopen with its project biome underneath the
+    // live meshes. "scene" names the capture target, not a graph file.
+    std::string startupSource;
+    BiomeGraph g = target == "scene" ? selectStartupGraph(ctx, startupSource) : loadGraph(target, o.seed);
     auto compiled = compileBiomeGraph(g, 1);
     if (!compiled || !compiled->valid)
         throw std::runtime_error("Failed to compile biome graph: " + (compiled ? compiled->error : "null"));
@@ -221,7 +224,7 @@ void BiomeModule::pushCompiled() {
 }
 
 void BiomeModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
-    if (!active_ || e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
+    if (!active_ || ctx.imports.baseHidden() || e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || !ctx.overlay)
         return;
     const bool typing = ctx.overlay->wantCaptureKeyboard();
     if (e.key.key == SDLK_G && !typing)
@@ -233,7 +236,7 @@ void BiomeModule::onEvent(const SDL_Event &e, core::AppContext &ctx) {
 }
 
 void BiomeModule::update(core::AppContext &ctx) {
-    if (!active_)
+    if (!active_ || ctx.imports.baseHidden())
         return;
     const auto now = Clock::now();
     editor::EditorTelemetry tel{};
@@ -247,7 +250,7 @@ void BiomeModule::update(core::AppContext &ctx) {
     tel.rtEnabled = (ctx.options.rt != 0);
     tel.width = ctx.extent.width;
     tel.height = ctx.extent.height;
-    const editor::EditorResult res = editor_.draw(tel);
+    const editor::EditorResult res = ctx.panelsHidden ? editor::EditorResult{} : editor_.draw(tel);
 
     if (res.rtQualityChanged && ctx.options.rt)
         ctx.renderer.setRTQuality(editor_.rtQuality);

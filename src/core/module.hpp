@@ -1,5 +1,6 @@
 #pragma once
 #include "core/fly_camera.hpp"
+#include "core/live_imports.hpp"
 #include "core/project_config.hpp"
 #include <SDL3/SDL.h>
 #include <glm/glm.hpp>
@@ -23,7 +24,7 @@ struct AppOptions {
     uint64_t seed = 1337;
     uint32_t rt = 1;         // ray tracing, on unless --rt 0
     bool rtExplicit = false; // --rt or --sparse-rt was given, so do not fall back
-    bool sparseRt = false;
+    bool sparseRt = true;
     uint32_t scalePercent = 100;
     uint32_t temporal = 0;
     std::string projectDir;
@@ -70,6 +71,7 @@ struct RendererSetup {
     // True when the command line named a mesh scene (--scene), which then wins over a
     // scene a module would otherwise build for itself in chooseScene.
     bool sceneFromCommandLine = false;
+    bool requiresWorld = false; // modules that need live placements, even without a base scene
     // Only for streamed scenes (USD or a version 3 cache); leave empty otherwise.
     std::string sceneCache;
     std::string camera;
@@ -102,6 +104,8 @@ struct AppContext {
     double fps = 0.0;
     double gpuMs = 0.0;
     bool flyMode = false;
+    bool panelsHidden = false; // hide editor UI without suspending module updates
+    bool controllerFlying = false; // manual camera input this frame, independent of mouse capture
     // Set each frame by a module that renders from a camera of the renderer's own
     // (e.g. a scene's built-in route) instead of `camera`. Viewport overlays that
     // project with `camera` should hide while it is set.
@@ -123,10 +127,10 @@ struct AppContext {
     bool sceneChangeRequested = false;
     std::string requestedScene;
 
-    // Ask for a model file to be added to the scene as an object with a Mesh component.
-    // The objects module picks these up; without it they are ignored.
-    void addModelToScene(std::string modelFile) { pendingModels.push_back(std::move(modelFile)); }
-    std::vector<std::string> pendingModels;
+    LiveImports imports{};
+    void addModelToScene(std::string file) {
+        imports.queue.enqueue({.source = std::move(file), .action = ImportAction::Add});
+    }
 };
 
 // An optional engine feature (voxel worlds, biome graphs, mesh scenes, ...). The

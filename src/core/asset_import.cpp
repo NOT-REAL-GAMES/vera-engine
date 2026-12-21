@@ -3,18 +3,38 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
-#include <cstdio>
 #include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <future>
+#include <iterator>
+#include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #define ENGINE_POPEN _popen
 #define ENGINE_PCLOSE _pclose
 #else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
 #define ENGINE_POPEN popen
 #define ENGINE_PCLOSE pclose
 #endif
@@ -76,8 +96,8 @@ fs::path veraSourceDir() {
 }
 
 // A Python that can run the converter: $VERA_PYTHON, a virtual environment kept with
-// Vera, else python3. The first one that has numpy wins.
-std::string findPython(const fs::path &veraDir) {
+// Vera, else a system interpreter. Only legacy synchronous calls probe numpy.
+std::vector<std::string> pythonCandidates(const fs::path &veraDir) {
     std::vector<std::string> candidates;
     if (const char *env = std::getenv("VERA_PYTHON"); env && *env)
         candidates.emplace_back(env);
@@ -87,8 +107,18 @@ std::string findPython(const fs::path &veraDir) {
         if (fs::exists(veraDir / rel, ec))
             candidates.push_back((veraDir / rel).string());
     }
+#ifdef _WIN32
+    candidates.emplace_back("python");
+    candidates.emplace_back("python3");
+#else
     candidates.emplace_back("python3");
     candidates.emplace_back("python");
+#endif
+    return candidates;
+}
+
+std::string findPython(const fs::path &veraDir) {
+    const auto candidates = pythonCandidates(veraDir);
     for (const std::string &py : candidates) {
         std::string out;
         if (runCommand(shellQuote(py) + " -c " + shellQuote("import numpy"), out) == 0)
@@ -193,8 +223,35 @@ std::vector<fs::path> listFiles(const fs::path &dir, bool (*want)(const fs::path
         return out;
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file(ec) && want(it->path()))
-            out.push_back(it->path());
+        const auto &path = it->path();
+        if (it->is_directory(ec)) {
+            std::error_code ignored;
+            if (it->is_symlink(ignored))
+                continue;
+            if (fs::exists(path / ".vera-pending", ignored)) {
+                it.disable_recursion_pending();
+                continue;
+            }
+            // An accepted import exposes one pack and (if retained here) its
+            // model. Dependencies such as USD sublayers are not separate assets.
+            if (fs::is_regular_file(path / ".vera-import", ignored)) {
+                it.disable_recursion_pending();
+                const auto pack = path / "final.vera";
+                if (want(pack) && fs::is_regular_file(pack, ignored))
+                    out.push_back(pack);
+                std::ifstream marker(path / ".vera-import", std::ios::binary);
+                std::array<char, 4096> filename{};
+                marker.read(filename.data(), filename.size());
+                if (marker.gcount() == std::streamsize(filename.size()))
+                    continue;
+                const fs::path name = std::string(filename.data(), size_t(marker.gcount()));
+                const auto model = path / "source" / name;
+                if (name == name.filename() && isModelSource(name) && want(model) && fs::is_regular_file(model, ignored))
+                    out.push_back(model);
+            }
+        } else if (it->is_regular_file(ec) && want(path)) {
+            out.push_back(path);
+        }
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -378,6 +435,282 @@ ComposeResult composeScene(const std::vector<ComposeModel> &models, const fs::pa
 
 std::vector<fs::path> listScenePacks(const fs::path &dir) {
     return listFiles(dir, &isScenePack);
+}
+
+namespace {
+
+using namespace std::chrono_literals;
+
+// Launch the interpreter directly. Shell quoting is insufficient for arbitrary
+// filenames, and closing a pipe would not terminate a long-running conversion.
+template <typename Poll>
+bool runConverter(std::vector<std::string> arguments, const fs::path &log, Poll poll) {
+#ifdef _WIN32
+    std::wstring command;
+    for (const auto &arg : arguments) {
+        // Windows paths cannot contain quotes. Double any trailing backslashes
+        // before closing the quoted argument (CommandLineToArgvW convention).
+        const auto value = fs::path(arg).wstring();
+        if (value.find(L'"') != std::wstring::npos)
+            throw std::runtime_error("Invalid converter argument");
+        if (!command.empty())
+            command += L' ';
+        command += L'"' + value;
+        for (auto i = value.rbegin(); i != value.rend() && *i == L'\\'; ++i)
+            command += L'\\';
+        command += L'"';
+    }
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    HANDLE file = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security, CREATE_NEW, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("Could not create converter log");
+    STARTUPINFOW start{};
+    start.cb = sizeof(start);
+    start.dwFlags = STARTF_USESTDHANDLES;
+    start.hStdOutput = start.hStdError = file;
+    PROCESS_INFORMATION process{};
+    BOOL launched = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                   &start, &process);
+    CloseHandle(file);
+    if (!launched)
+        throw std::runtime_error("Could not launch Vera's converter. Check VERA_PYTHON.");
+    CloseHandle(process.hThread);
+    while (WaitForSingleObject(process.hProcess, 20) == WAIT_TIMEOUT) {
+        if (!poll()) {
+            TerminateProcess(process.hProcess, 1);
+            WaitForSingleObject(process.hProcess, INFINITE);
+            break;
+        }
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    return code == 0;
+#else
+    std::vector<char *> args;
+    for (auto &arg : arguments)
+        args.push_back(arg.data());
+    args.push_back(nullptr);
+    posix_spawn_file_actions_t actions;
+    int err = posix_spawn_file_actions_init(&actions);
+    if (err)
+        throw std::system_error(err, std::generic_category(), "Converter launch failed");
+    err = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (!err)
+        err = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    pid_t pid{};
+    if (!err)
+        err = posix_spawnp(&pid, args.front(), &actions, nullptr, args.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (err)
+        throw std::system_error(err, std::generic_category(), "Could not run converter. Check VERA_PYTHON");
+    int status{};
+    for (;;) {
+        const auto result = waitpid(pid, &status, WNOHANG);
+        if (result == pid)
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (result < 0 && errno != EINTR)
+            throw std::system_error(errno, std::generic_category(), "Converter wait failed");
+        if (!poll()) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            return false;
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+#endif
+}
+
+fs::path reserveDirectory(const fs::path &root, const fs::path &source) {
+    fs::create_directories(root);
+    if (fs::is_symlink(root))
+        throw fs::filesystem_error("Refusing a redirected import folder", root, std::make_error_code(std::errc::invalid_argument));
+    static std::atomic_uint64_t serial{};
+    const auto time = std::chrono::steady_clock::now().time_since_epoch().count();
+    for (;;) {
+        auto path = root / (source.stem().string() + "-" + std::to_string(time) + "-" + std::to_string(serial++));
+        // An attempt can include an unpublished copy of local dependencies.
+        // Reserve an isolated path atomically, including in the shared temp dir.
+#ifdef _WIN32
+        if (fs::create_directory(path))
+            return path;
+#else
+        if (::mkdir(path.c_str(), 0700) == 0)
+            return path;
+        if (errno != EEXIST)
+            throw fs::filesystem_error("Could not reserve import folder", path, {errno, std::generic_category()});
+#endif
+    }
+}
+
+// Editor destruction must not wait on I/O or a converter. Keep futures until
+// their children are reaped, and join any last cleanups on process shutdown.
+void launchImport(auto function) {
+    static std::mutex lock;
+    static std::vector<std::future<void>> tasks;
+    const std::lock_guard guard(lock);
+    std::erase_if(tasks, [](auto &task) { return task.wait_for(0s) == std::future_status::ready; });
+    tasks.push_back(std::async(std::launch::async, std::move(function)));
+}
+
+} // namespace
+
+struct AssetImportJob::State {
+    std::mutex mutex;
+    std::condition_variable done;
+    AssetImportProgress result;
+    std::atomic_bool cancelled{};
+    bool accepted = false;
+
+    void run(const fs::path &input, const fs::path &project, bool libraryOnly) {
+        fs::path dir;
+        std::error_code ignored;
+        try {
+            if (cancelled)
+                return;
+            if (!isImportableAsset(input) || !fs::is_regular_file(input))
+                throw std::runtime_error("Missing or unsupported asset: " + input.string());
+            const auto source = fs::canonical(input);
+            const auto vera = veraSourceDir();
+            const auto script = vera / "tools" / "asset_progressive.py";
+            if (vera.empty() || !fs::is_regular_file(script))
+                throw std::runtime_error("Missing tools/asset_progressive.py. Check VERA_SRC_DIR.");
+            bool copy = false;
+            if (!project.empty()) {
+                auto root = fs::weakly_canonical(fs::absolute(project));
+                const auto rel = source.lexically_relative(root);
+                copy = rel.empty() || *rel.begin() == "..";
+                dir = reserveDirectory(root / "imports", source);
+            } else {
+                try {
+                    dir = reserveDirectory(source.parent_path() / ".vera-cache", source);
+                } catch (const fs::filesystem_error &) {
+                    dir = reserveDirectory(fs::temp_directory_path() / "vera-cache", source);
+                }
+            }
+            if (!std::ofstream(dir / ".vera-pending"))
+                throw std::runtime_error("Could not mark staging directory");
+            {
+                std::ofstream marker(dir / ".vera-import", std::ios::binary);
+                if (copy && isModelSource(source))
+                    marker << source.filename().string();
+                marker.close();
+                if (!marker)
+                    throw std::runtime_error("Could not write import metadata");
+                const std::lock_guard guard(mutex);
+                if (!cancelled) {
+                    result.source = copy ? dir / "source" / source.filename() : source;
+                    result.stage = libraryOnly ? "Building pack" : "Preparing preview";
+                }
+            }
+
+            // Do the dependency check in the cancellable child itself.
+            const auto python = pythonCandidates(vera).front();
+            auto poll = [&] {
+                if (cancelled)
+                    return false;
+                if (!libraryOnly) {
+                    const bool preview = fs::is_regular_file(dir / "preview.vera", ignored);
+                    const bool detail = fs::is_regular_file(dir / "detail.vera", ignored);
+                    const std::lock_guard guard(mutex);
+                    if (cancelled)
+                        return false;
+                    if (preview && result.preview.empty()) {
+                        result.preview = dir / "preview.vera";
+                        result.stage = "Refining geometry";
+                    }
+                    if (detail && result.detail.empty()) {
+                        result.detail = dir / "detail.vera";
+                        result.stage = "Packing final detail";
+                    }
+                }
+                return true;
+            };
+            std::vector<std::string> args{python, "-B", script.string(), source.string(), dir.string()};
+            if (copy)
+                args.emplace_back("--keep-source");
+            if (libraryOnly)
+                args.emplace_back("--library-only");
+            const auto log = dir / "import.log";
+            if (poll()) {
+                const bool ok = runConverter(std::move(args), log, poll);
+                if (poll()) {
+                    std::ifstream inputLog(log, std::ios::binary | std::ios::ate);
+                    if (inputLog)
+                        inputLog.seekg(std::max<std::streamoff>(0, std::streamoff(inputLog.tellg()) - 8192));
+                    std::string message{std::istreambuf_iterator<char>(inputLog), {}};
+                    inputLog.close();
+                    if (!ok || !fs::is_regular_file(dir / "final.vera") ||
+                        (!libraryOnly && (!fs::is_regular_file(dir / "preview.vera") ||
+                                          !fs::is_regular_file(dir / "detail.vera"))))
+                        throw std::runtime_error(message.empty() ? "Converter did not finish the pack" : message);
+                    std::unique_lock lock(mutex);
+                    if (!cancelled) {
+                        result.log = std::move(message);
+                        result.finalPack = dir / "final.vera";
+                        result.complete = true;
+                        result.stage = "Ready";
+                        done.wait(lock, [&] { return cancelled || accepted; });
+                    }
+                    if (accepted) {
+                        lock.unlock();
+                        fs::remove(log, ignored);
+                        fs::remove(dir / "preview.vera", ignored);
+                        fs::remove(dir / "detail.vera", ignored);
+                        return;
+                    }
+                }
+            }
+        } catch (const std::exception &error) {
+            const std::lock_guard guard(mutex);
+            if (!cancelled) {
+                result = {};
+                result.failed = true;
+                result.stage = "Import failed";
+                result.log = error.what();
+            }
+        }
+        if (!dir.empty())
+            fs::remove_all(dir, ignored);
+    }
+};
+
+AssetImportJob::AssetImportJob(fs::path source, fs::path projectAssets, bool libraryOnly)
+    : state_(std::make_shared<State>()) {
+    state_->result.stage = "Staging";
+    launchImport([state = state_, source = std::move(source), project = std::move(projectAssets), libraryOnly] {
+        state->run(source, project, libraryOnly);
+    });
+}
+
+AssetImportJob::~AssetImportJob() {
+    cancel();
+}
+
+AssetImportProgress AssetImportJob::progress() const {
+    const std::lock_guard guard(state_->mutex);
+    return state_->result;
+}
+
+void AssetImportJob::cancel() noexcept {
+    const std::lock_guard guard(state_->mutex);
+    if (state_->accepted || state_->result.failed || state_->cancelled)
+        return;
+    state_->cancelled = true;
+    state_->result = {};
+    state_->result.cancelled = true;
+    state_->result.stage = "Cancelled";
+    state_->done.notify_one();
+}
+
+void AssetImportJob::accept() noexcept {
+    const std::lock_guard guard(state_->mutex);
+    if (!state_->result.complete || state_->accepted)
+        return;
+    state_->accepted = true;
+    std::error_code ignored;
+    fs::remove(state_->result.finalPack.parent_path() / ".vera-pending", ignored);
+    state_->done.notify_one();
 }
 
 } // namespace engine::core
